@@ -284,7 +284,9 @@ try {
   const markdown = readFileSync(markdownPath, "utf8");
   console.log(
     "full resume export:",
-    markdown.includes("工作经历") && markdown.includes("教育"),
+    markdown.includes("工作经历") &&
+      markdown.includes("教育") &&
+      markdown.includes("与岗位对齐的要点"),
     "| bytes:",
     markdown.length,
   );

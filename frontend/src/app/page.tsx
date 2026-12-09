@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 
 import { downloadText, printMarkdown, printResumeOnePage } from "@/lib/export";
 import { extractPdfText } from "@/lib/pdf";
+import { integrateResume } from "@/lib/resume";
 import {
   clearCredentials,
   clearResume,
@@ -45,7 +46,10 @@ type Approval = {
 };
 type Artifacts = {
   tailored_resume: string;
-  full_resume?: string;
+  full_resume?: string; // older runs
+  headline?: string;
+  summary?: string;
+  bullets?: DraftBullet[];
   cover_letter: string;
   gap_analysis: string;
   critique: string;
@@ -476,7 +480,28 @@ export default function Home() {
     setError("");
   }
 
-  const activeText = tab === "full" ? artifacts?.full_resume
+  const fullResume = artifacts
+    ? integrateResume(resumeText, {
+        headline: artifacts.headline,
+        summary: artifacts.summary,
+        bullets: artifacts.bullets,
+      }) ||
+      artifacts.full_resume ||
+      artifacts.tailored_resume ||
+      ""
+    : "";
+
+  const approvalFullResume = approval
+    ? integrateResume(resumeText, {
+        headline: approval.draft.headline,
+        summary: approval.draft.summary,
+        bullets: approval.draft.bullets,
+      }) ||
+      approval.draft.full_resume ||
+      ""
+    : "";
+
+  const activeText = tab === "full" ? fullResume
     : tab === "resume" ? artifacts?.tailored_resume
     : tab === "cover" ? artifacts?.cover_letter
     : tab === "gap" ? artifacts?.gap_analysis
@@ -514,7 +539,7 @@ export default function Home() {
       }`,
       "",
       "## 完整简历",
-      artifacts.full_resume ?? "",
+      fullResume,
       "",
       "## 定制简历要点",
       artifacts.tailored_resume,
@@ -816,6 +841,7 @@ export default function Home() {
             {phase === "awaiting" && approval ? (
               <ApprovalCard
                 approval={approval}
+                fullResume={approvalFullResume}
                 notes={notes}
                 onNotes={setNotes}
                 onApprove={() => void decide("approve")}
@@ -884,7 +910,7 @@ export default function Home() {
                     </button>
                   </div>
                   <p className="-mt-2 mb-3 text-right text-[10px] text-slate-400">
-                    导出当前标签（完整简历 / 定制要点 / 求职信 / 分析报告）；完整简历打印时自动适配一页 A4。PDF 通过浏览器打印保存，文本可选中。
+                    完整简历 = 原简历 + 定制要点（本地整合，不重写原经历）；打印时自动适配一页 A4。PDF 通过浏览器打印保存，文本可选中。
                   </p>
                   <Markdown>{activeText ?? ""}</Markdown>
                 </div>
@@ -997,6 +1023,7 @@ function SeverityPill({ severity }: { severity: string }) {
 
 function ApprovalCard({
   approval,
+  fullResume,
   notes,
   onNotes,
   onApprove,
@@ -1004,6 +1031,7 @@ function ApprovalCard({
   busy,
 }: {
   approval: Approval;
+  fullResume: string;
   notes: string;
   onNotes: (value: string) => void;
   onApprove: () => void;
@@ -1067,13 +1095,13 @@ function ApprovalCard({
           </div>
         </div>
       </div>
-      {draft.full_resume ? (
+      {fullResume ? (
         <details className="mx-4 mb-3 rounded-lg border border-slate-200 bg-slate-50/60">
           <summary className="cursor-pointer px-3 py-2 text-[11px] font-medium text-slate-600">
-            查看完整简历预览（导出时会适配一页 A4）
+            查看完整简历预览（原简历 + 定制要点，导出时适配一页 A4）
           </summary>
           <div className="max-h-80 overflow-y-auto border-t border-slate-200 bg-white px-4 py-3">
-            <Markdown>{draft.full_resume}</Markdown>
+            <Markdown>{fullResume}</Markdown>
           </div>
         </details>
       ) : null}

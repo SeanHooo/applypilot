@@ -14,6 +14,7 @@ function inlineMarkdown(value: string): string {
   return escapeHtml(value)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,;:!?])/g, "$1<em>$2</em>")
     .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
 }
 
@@ -40,7 +41,13 @@ export function markdownToHtml(markdown: string): string {
       closeList();
       continue;
     }
-    if (line.startsWith("### ")) {
+    if (line === "---" || line === "***") {
+      closeList();
+      html.push("<hr>");
+    } else if (line.startsWith("#### ")) {
+      closeList();
+      html.push(`<h4>${inlineMarkdown(line.slice(5))}</h4>`);
+    } else if (line.startsWith("### ")) {
       closeList();
       html.push(`<h3>${inlineMarkdown(line.slice(4))}</h3>`);
     } else if (line.startsWith("## ")) {
@@ -49,7 +56,7 @@ export function markdownToHtml(markdown: string): string {
     } else if (line.startsWith("# ")) {
       closeList();
       html.push(`<h1>${inlineMarkdown(line.slice(2))}</h1>`);
-    } else if (line.startsWith("- ")) {
+    } else if (line.startsWith("- ") || line.startsWith("* ")) {
       if (!inList) {
         html.push("<ul>");
         inList = true;
@@ -86,6 +93,8 @@ const PRINT_CSS = `
     font-size: 11pt;
   }
   h3 { margin: 12px 0 4px; font-size: 10.5pt; }
+  h4 { margin: 9px 0 3px; font-size: 10pt; break-after: avoid; }
+  hr { border: 0; border-top: 1px solid #e5e7eb; margin: 10px 0; }
   p { margin: 6px 0; }
   ul { margin: 6px 0; padding-left: 1.2em; }
   li { margin: 3px 0; }
@@ -193,6 +202,12 @@ const RESUME_CSS = `
     font-size: calc(10pt * var(--fit, 1));
     break-after: avoid;
   }
+  h4 {
+    margin: calc(4pt * var(--fit, 1)) 0 calc(1pt * var(--fit, 1));
+    font-size: calc(9.5pt * var(--fit, 1));
+    break-after: avoid;
+  }
+  hr { border: 0; border-top: 1px solid #e5e7eb; margin: calc(5pt * var(--fit, 1)) 0; }
   p { margin: calc(3pt * var(--fit, 1)) 0; }
   ul { margin: calc(2pt * var(--fit, 1)) 0; padding-left: 1.1em; }
   li { margin: calc(1.5pt * var(--fit, 1)) 0; break-inside: avoid; }
