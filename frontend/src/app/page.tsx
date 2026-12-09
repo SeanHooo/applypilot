@@ -492,6 +492,11 @@ export default function Home() {
                     : "配置模型"}
             </button>
             <span
+              title={
+                meta?.resume_path
+                  ? `本地文件：${meta.resume_path}（运行时会把相关片段发送给你配置的模型 API）`
+                  : undefined
+              }
               className={`rounded-full border px-2.5 py-1 font-medium ${
                 !meta
                   ? "border-slate-200 bg-white text-slate-500"
@@ -500,7 +505,7 @@ export default function Home() {
                     : "border-rose-200 bg-rose-50 text-rose-700"
               }`}
             >
-              {!meta ? "连接中…" : meta.resume_exists ? "简历库已连接" : "简历库缺失"}
+              {!meta ? "检查简历…" : meta.resume_exists ? "本地简历已加载" : "未找到简历文件"}
             </span>
           </div>
         </header>
