@@ -5,6 +5,7 @@
  */
 import puppeteer from "puppeteer-core";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const CHROME =
   process.env.CHROME_PATH ??
@@ -16,6 +17,9 @@ const TEST_BASE =
 const TEST_MODEL =
   process.env.APPLYPILOT_TEST_MODEL ?? "deepseek-v4.1-flash";
 const RESUME_URL = new URL("../../backend/data/resume.md", import.meta.url);
+const PDF_FIXTURE = fileURLToPath(
+  new URL("./fixtures/sample-resume.pdf", import.meta.url),
+);
 let RESUME_TEXT = "";
 try {
   RESUME_TEXT = readFileSync(RESUME_URL, "utf8");
@@ -138,6 +142,19 @@ try {
     { timeout: 10_000, polling: 200 },
   );
   await page.screenshot({ path: "/tmp/applypilot-resume.png", fullPage: false });
+
+  const pdfInput = await page.$('input[type="file"]');
+  if (!pdfInput) throw new Error("resume file input not found");
+  await pdfInput.uploadFile(PDF_FIXTURE);
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("#resume-text")?.value ?? "").includes(
+        "PDF Test Resume",
+      ),
+    { timeout: 30_000, polling: 300 },
+  );
+  console.log("pdf parsed in browser: true");
+
   await page.$eval(
     "#resume-text",
     (element, value) => {

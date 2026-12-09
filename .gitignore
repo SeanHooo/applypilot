@@ -16,6 +16,7 @@ backend/data/resume.md
 backend/evals/results.json
 
 # node
+frontend/public/pdf.worker.min.mjs
 node_modules/
 .next/
 out/

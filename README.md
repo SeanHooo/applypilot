@@ -47,6 +47,7 @@ FastAPI  ── SSE ──▶ 浏览器
 ## 技术栈
 
 - **前端**：Next.js 16（App Router）、React 19、TypeScript、Tailwind CSS 4
+- **PDF**：pdf.js（浏览器本地解析，自托管 worker）
 - **后端**：Python 3.12、FastAPI、SSE、uv
 - **Agent**：LangGraph（StateGraph、interrupt、checkpointer）
 - **存储**：SQLite（runs 表 + LangGraph checkpoint）
@@ -93,7 +94,8 @@ pnpm dev
 
 页面左侧「本机简历」→ 添加 / 编辑：
 
-- 粘贴 Markdown，或导入 `.md` / `.txt`；
+- 粘贴 Markdown，或导入 `.md` / `.txt` / `.pdf`；
+- PDF 由 pdf.js 在浏览器本地解析，文件不会上传；扫描件需要先 OCR；
 - 与模型 Key 一样用 Web Crypto 加密存入 IndexedDB；
 - 刷新、重启后自动解密，不需要再次输入；
 - 运行时后端只接收你本次请求里的简历做切块检索，**不会读取服务器简历文件**；
@@ -176,7 +178,7 @@ uv run python evals/run_eval.py
 ```bash
 cd backend && uv run pytest        # 检索、stub 存储、JSON 解析、SSRF 防护
 cd frontend && pnpm build          # TypeScript + 生产构建
-cd frontend && pnpm e2e            # 需要前后端都在运行；用本机 Chrome 跑完整 UI
+cd frontend && pnpm e2e            # 需要前后端都在运行；会用 fixture PDF 测上传解析
 ```
 
 ## 目录
@@ -198,6 +200,7 @@ applypilot/
 │   ├── src/app/page.tsx    # 单页工作台
 │   ├── src/app/api/backend/[...path]/route.ts  # 流式反向代理
 │   ├── src/lib/secure-store.ts  # Web Crypto + IndexedDB 加密保管
+│   ├── src/lib/pdf.ts           # pdf.js 本地抽取 PDF 文本
 │   └── scripts/e2e-smoke.mjs
 ├── docs/                   # 截图
 ├── DECISIONS.md
@@ -209,6 +212,7 @@ applypilot/
 - **本机加密保管**：AES-GCM 加密，密钥由浏览器生成且不可导出；密文与密钥都在 IndexedDB，明文只在内存中出现。
 - **服务端不存储密钥**：Key 随本次请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会脱敏。
 - **简历也是本机保管**：简历加密存在同一浏览器 vault；运行时随请求发送，服务端不再读取 `backend/data/resume.md`。被选中的证据片段会进入运行状态（用于审批/修订），但完整简历不进入 checkpoint。
+- **PDF 在浏览器本地解析**：pdf.js worker 由项目自托管，CSP 只允许同源 worker；PDF 文件不上传，提取出的文本由用户检查后再保存。
 - **不是零风险**：同源 XSS 仍可让浏览器代为解密；页面通过 CSP 限制外部脚本，部署必须使用 HTTPS、避免引入第三方脚本。
 - **清除入口**：模型设置里有「清除本机保存」；清除站点数据也会一并删除。
 - **Base URL 防护**：只允许 https 公网地址；私有 / 回环 / 保留地址会被拒绝。本地网关调试需显式设置 `APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS=true`。
@@ -227,6 +231,7 @@ applypilot/
 ## 已知限制 / 下一步
 
 - 每个浏览器一份本机简历；多版本 / 跨设备简历选择是下一步。
+- 扫描件 / 纯图片 PDF 无法提取文本，需要先 OCR；复杂版式可能丢失部分结构，保存前需要人工检查。
 - 检索是关键词 + 字符 bigram，没有 embedding；对长尾同义词弱。
 - 没有鉴权与多租户；SQLite 单实例。
 - 加密保管按浏览器/设备生效，不支持跨设备同步；清除站点数据会丢失配置与简历。跨设备需要账号体系 + 服务端加密 vault。

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { extractPdfText } from "@/lib/pdf";
 import {
   clearCredentials,
   clearResume,
@@ -658,7 +659,7 @@ export default function Home() {
                   ? `已加密保存在本机 · ${resumeText.length.toLocaleString()} 字`
                   : resumeLoaded
                     ? `仅本次会话 · ${resumeText.length.toLocaleString()} 字`
-                    : "粘贴或导入 Markdown；只在运行时发送相关片段，不写入服务器文件。"}
+                    : "粘贴或导入 Markdown / PDF；只在运行时发送相关片段，不写入服务器文件。"}
               </p>
             </section>
 
@@ -1055,6 +1056,7 @@ function ResumeModal({
   const [saved, setSaved] = useState(initialSaved);
   const [saveToVault, setSaveToVault] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [parsing, setParsing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -1062,18 +1064,37 @@ function ResumeModal({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (file.size > 200_000) {
-      setError("文件超过 200KB，请精简后再导入。");
+
+    const isPdf =
+      file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    if (file.size > (isPdf ? 10_000_000 : 200_000)) {
+      setError(
+        isPdf
+          ? "PDF 超过 10MB，请上传精简后的简历版本。"
+          : "文本文件超过 200KB，请精简后再导入。",
+      );
       return;
     }
+
+    if (isPdf) setParsing(true);
+    setError("");
+    setNotice("");
     try {
-      const content = await file.text();
+      const content = isPdf ? await extractPdfText(file) : await file.text();
+      if (content.length > 200_000) {
+        throw new Error("提取出的文本超过 200,000 字，请精简后再导入。");
+      }
       setText(content);
       setSaved(false);
-      setError("");
-      setNotice("");
+      setNotice(
+        isPdf
+          ? `已从 PDF 提取 ${content.length.toLocaleString()} 字，请检查排版后保存。`
+          : "",
+      );
     } catch (caught) {
       setError(`读取文件失败：${(caught as Error).message}`);
+    } finally {
+      setParsing(false);
     }
   }
 
@@ -1176,11 +1197,15 @@ function ResumeModal({
             <span className="text-[10px] text-slate-400">
               {text.length.toLocaleString()} 字 · 最大 200KB
             </span>
-            <label className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50">
-              导入 .md / .txt
+            <label
+              className={`cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50 ${
+                parsing ? "pointer-events-none opacity-60" : ""
+              }`}
+            >
+              {parsing ? "解析中…" : "导入 .md / .txt / .pdf"}
               <input
                 type="file"
-                accept=".md,.txt,text/markdown,text/plain"
+                accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
                 className="hidden"
                 onChange={(event) => void handleFile(event)}
               />
@@ -1216,7 +1241,8 @@ function ResumeModal({
           ) : null}
 
           <p className="text-[10px] leading-4 text-slate-400">
-            运行时后端会检索与 JD 相关的片段并发送给你配置的模型 API；不会写入服务器简历文件。
+            PDF 在浏览器本地解析，不会上传文件；扫描件需要先 OCR。运行时后端只接收提取后的文本，
+            并检索与 JD 相关的片段发送给你配置的模型 API，不会写入服务器简历文件。
           </p>
 
           {notice ? (
@@ -1240,10 +1266,10 @@ function ResumeModal({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || parsing}
               className="rounded-lg bg-[#0e5c5c] px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c] disabled:opacity-50"
             >
-              {saving ? "保存中…" : "保存"}
+              {saving ? "保存中…" : parsing ? "解析中…" : "保存"}
             </button>
           </div>
         </form>
