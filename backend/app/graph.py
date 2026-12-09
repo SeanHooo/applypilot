@@ -5,6 +5,7 @@ from typing import Any, TypedDict
 
 import httpx
 from bs4 import BeautifulSoup
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
@@ -21,7 +22,6 @@ class AgentState(TypedDict, total=False):
     run_id: str
     jd_text: str
     jd_url: str
-    resume_text: str
     analysis: dict[str, Any]
     evidence: list[dict[str, Any]]
     gap: dict[str, Any]
@@ -117,8 +117,10 @@ async def fetch_jd(url: str) -> str:
         return text
 
 
-def _resume_markdown(state: AgentState) -> str:
-    return state.get("resume_text") or ""
+def _resume_from_config(config: Any) -> str:
+    """Resume text travels in config so it never enters a checkpoint."""
+    configurable = config.get("configurable", {}) if config else {}
+    return str(configurable.get("resume_text") or "")
 
 
 def build_artifacts(state: AgentState) -> dict[str, Any]:
@@ -223,15 +225,18 @@ def build_graph(llm: LLM, settings: Settings, checkpointer: Any):
             "usage": add_usage(state.get("usage"), usage),
         }
 
-    async def match(state: AgentState) -> dict[str, Any]:
+    async def match(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         analysis = _as_dict(state.get("analysis"))
+        resume_text = _resume_from_config(config)
+        if not resume_text.strip():
+            raise ValueError("请先在页面中添加本机简历")
         keywords = [
             str(item)
             for key in ("must_have", "nice_to_have", "keywords", "responsibilities")
             for item in (analysis.get(key) or [])
             if isinstance(item, str)
         ]
-        chunks = retrieve(_resume_markdown(state), keywords, top_k=10)
+        chunks = retrieve(resume_text, keywords, top_k=10)
         evidence = [chunk.as_dict() for chunk in chunks]
         gap, usage = await llm.json(
             prompts.ANALYST_SYSTEM,

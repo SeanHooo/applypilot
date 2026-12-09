@@ -41,8 +41,6 @@ def _interrupt_payload(output: Any) -> dict[str, Any]:
 async def lifespan(app: FastAPI):
     settings = Settings()
     settings.ensure_dirs()
-    if not settings.resume_path.exists():
-        raise RuntimeError(f"Resume file not found: {settings.resume_path}")
 
     store = RunStore(settings.db_path)
 
@@ -85,7 +83,7 @@ class LLMOverride(BaseModel):
 class StartRequest(BaseModel):
     jd_text: str = ""
     jd_url: str = ""
-    resume_text: str | None = None
+    resume_text: str | None = Field(default=None, max_length=200_000)
     llm: LLMOverride | None = None
 
 
@@ -95,8 +93,12 @@ class ApprovalRequest(BaseModel):
     llm: LLMOverride | None = None
 
 
-def _config(run_id: str) -> dict[str, Any]:
-    return {"configurable": {"thread_id": run_id}}
+def _config(run_id: str, resume_text: str | None = None) -> dict[str, Any]:
+    configurable: dict[str, Any] = {"thread_id": run_id}
+    if resume_text:
+        # Kept out of AgentState so it is not written to the checkpointer.
+        configurable["resume_text"] = resume_text
+    return {"configurable": configurable}
 
 
 def _redact(message: str, secret: str | None) -> str:
@@ -123,11 +125,12 @@ async def stream_graph(
     run_id: str,
     graph_input: Any,
     llm: LLM,
+    resume_text: str | None = None,
 ) -> AsyncIterator[str]:
     settings: Settings = request.app.state.settings
     store: RunStore = request.app.state.store
     graph = build_graph(llm, settings, request.app.state.saver)
-    config = _config(run_id)
+    config = _config(run_id, resume_text)
 
     try:
         async for update in graph.astream(
@@ -187,7 +190,6 @@ async def health(request: Request) -> dict[str, Any]:
         "version": APP_VERSION,
         "model": settings.model,
         "server_llm_configured": bool(settings.anthropic_auth_token),
-        "resume_exists": settings.resume_path.exists(),
     }
 
 
@@ -203,8 +205,6 @@ async def meta(request: Request) -> dict[str, Any]:
             "base_url": settings.anthropic_base_url,
             "model": settings.model,
         },
-        "resume_path": str(settings.resume_path),
-        "resume_exists": settings.resume_path.exists(),
     }
 
 
@@ -253,9 +253,12 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
     if not body.jd_text.strip() and not body.jd_url.strip():
         raise HTTPException(status_code=400, detail="请提供 JD 文本或 JD 链接")
 
-    resume_text = body.resume_text
+    resume_text = (body.resume_text or "").strip()
     if not resume_text:
-        resume_text = settings.resume_path.read_text(encoding="utf-8")
+        raise HTTPException(
+            status_code=400,
+            detail="请先在页面中添加本机简历（加密保存在浏览器，不会写入服务器文件）。",
+        )
 
     llm = _resolve_llm(settings, body.llm)
     run_id = uuid.uuid4().hex[:12]
@@ -269,7 +272,6 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
         "run_id": run_id,
         "jd_text": body.jd_text,
         "jd_url": body.jd_url,
-        "resume_text": resume_text,
         "revision_count": 0,
         "usage": {"input_tokens": 0, "output_tokens": 0},
     }
@@ -279,7 +281,7 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
             "run_started",
             {"run_id": run_id, "model": llm.model},
         )
-        async for event in stream_graph(request, run_id, initial_state, llm):
+        async for event in stream_graph(request, run_id, initial_state, llm, resume_text):
             yield event
 
     return StreamingResponse(

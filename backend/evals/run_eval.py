@@ -34,11 +34,12 @@ async def run_case(graph, case: dict[str, Any], resume: str) -> dict[str, Any]:
     jd_path = ROOT / case["jd_file"]
     jd = jd_path.read_text(encoding="utf-8")
     thread_id = f"eval-{case['id']}-{int(time.time() * 1000)}"
-    config = {"configurable": {"thread_id": thread_id}}
+    config = {
+        "configurable": {"thread_id": thread_id, "resume_text": resume}
+    }
     state = {
         "run_id": thread_id,
         "jd_text": jd,
-        "resume_text": resume,
         "revision_count": 0,
         "usage": {"input_tokens": 0, "output_tokens": 0},
     }

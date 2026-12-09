@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import {
   clearCredentials,
+  clearResume,
   loadCredentials,
+  loadResume,
   migrateLegacyCredentials,
   saveCredentials,
+  saveResume,
 } from "@/lib/secure-store";
 
 type DraftBullet = { text: string; evidence_ids: string[] };
@@ -62,8 +65,6 @@ type RunRecord = {
 type Sample = { name: string; text: string };
 type Meta = {
   model: string;
-  resume_path: string;
-  resume_exists: boolean;
   base_url: string;
   server_llm_configured: boolean;
   server_defaults: { base_url: string; model: string };
@@ -150,6 +151,10 @@ export default function Home() {
   const [llmKey, setLlmKey] = useState("");
   const [llmModel, setLlmModel] = useState("");
   const [vaultSaved, setVaultSaved] = useState(false);
+  const [resumeText, setResumeText] = useState("");
+  const [resumeLoaded, setResumeLoaded] = useState(false);
+  const [resumeSaved, setResumeSaved] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [steps, setSteps] = useState<Record<string, StepStatus>>(initialSteps);
@@ -184,11 +189,18 @@ export default function Home() {
       void (async () => {
         const legacy = await migrateLegacyCredentials();
         const credentials = legacy ?? (await loadCredentials());
-        if (cancelled || !credentials) return;
-        setLlmBase(credentials.base_url || "");
-        setLlmKey(credentials.api_key);
-        setLlmModel(credentials.model || "");
-        setVaultSaved(true);
+        if (!cancelled && credentials) {
+          setLlmBase(credentials.base_url || "");
+          setLlmKey(credentials.api_key);
+          setLlmModel(credentials.model || "");
+          setVaultSaved(true);
+        }
+        const savedResume = await loadResume();
+        if (!cancelled && savedResume) {
+          setResumeText(savedResume);
+          setResumeLoaded(true);
+          setResumeSaved(true);
+        }
       })();
     }, 0);
     return () => {
@@ -321,6 +333,20 @@ export default function Home() {
     };
   }
 
+  function applyResume(text: string, saved: boolean) {
+    const cleaned = text.trim();
+    setResumeText(cleaned);
+    setResumeLoaded(Boolean(cleaned));
+    setResumeSaved(saved && Boolean(cleaned));
+  }
+
+  async function clearLocalResume() {
+    await clearResume();
+    setResumeText("");
+    setResumeLoaded(false);
+    setResumeSaved(false);
+  }
+
   function applySettings(values: StoredLLM, saved: boolean) {
     setLlmBase(values.base_url.trim());
     setLlmKey(values.api_key.trim());
@@ -331,6 +357,11 @@ export default function Home() {
   async function startRun() {
     if (!jd.trim() && !jdUrl.trim()) {
       setError("请粘贴 JD 文本，或填写一个 JD 链接。");
+      return;
+    }
+    if (!resumeText.trim()) {
+      setError("请先添加本机简历（加密保存在浏览器，不写入服务器文件）。");
+      setResumeOpen(true);
       return;
     }
     setError("");
@@ -345,6 +376,7 @@ export default function Home() {
       await consume("/api/backend/runs/stream", {
         jd_text: jd,
         jd_url: jdUrl,
+        resume_text: resumeText,
         llm: llmPayload(),
       });
     } catch (caught) {
@@ -491,22 +523,24 @@ export default function Home() {
                     ? "服务器默认 Key"
                     : "配置模型"}
             </button>
-            <span
-              title={
-                meta?.resume_path
-                  ? `本地文件：${meta.resume_path}（运行时会把相关片段发送给你配置的模型 API）`
-                  : undefined
-              }
-              className={`rounded-full border px-2.5 py-1 font-medium ${
-                !meta
-                  ? "border-slate-200 bg-white text-slate-500"
-                  : meta.resume_exists
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-rose-200 bg-rose-50 text-rose-700"
+            <button
+              type="button"
+              onClick={() => setResumeOpen(true)}
+              title="加密保存在本机；运行时会把相关片段发送给你配置的模型 API"
+              className={`rounded-full border px-2.5 py-1 font-medium transition ${
+                resumeSaved
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  : resumeLoaded
+                    ? "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                    : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
               }`}
             >
-              {!meta ? "检查简历…" : meta.resume_exists ? "本地简历已加载" : "未找到简历文件"}
-            </span>
+              {resumeSaved
+                ? "本机简历已加载"
+                : resumeLoaded
+                  ? "本次会话简历"
+                  : "添加本机简历"}
+            </button>
           </div>
         </header>
 
@@ -599,7 +633,32 @@ export default function Home() {
                 )}
               </button>
               <p className="mt-2 text-center text-[10px] text-slate-400">
-                简历来源：{meta?.resume_path ?? "data/resume.md"}
+                简历来源：
+                {resumeSaved
+                  ? "本机加密保存"
+                  : resumeLoaded
+                    ? "本次会话"
+                    : "尚未添加"}
+              </p>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">本机简历</h2>
+                <button
+                  type="button"
+                  onClick={() => setResumeOpen(true)}
+                  className="text-[11px] text-slate-400 transition hover:text-slate-700"
+                >
+                  {resumeText ? "编辑" : "添加"}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-5 text-slate-500">
+                {resumeSaved
+                  ? `已加密保存在本机 · ${resumeText.length.toLocaleString()} 字`
+                  : resumeLoaded
+                    ? `仅本次会话 · ${resumeText.length.toLocaleString()} 字`
+                    : "粘贴或导入 Markdown；只在运行时发送相关片段，不写入服务器文件。"}
               </p>
             </section>
 
@@ -755,6 +814,19 @@ export default function Home() {
           </section>
         </div>
       </div>
+
+      {resumeOpen ? (
+        <ResumeModal
+          initialText={resumeText}
+          initialSaved={resumeSaved}
+          onClose={() => setResumeOpen(false)}
+          onSave={(text, saved) => {
+            applyResume(text, saved);
+            setResumeOpen(false);
+          }}
+          onClear={() => void clearLocalResume()}
+        />
+      ) : null}
 
       {settingsOpen ? (
         <SettingsModal
@@ -963,6 +1035,220 @@ function GearIcon() {
         strokeLinejoin="round"
       />
     </svg>
+  );
+}
+
+function ResumeModal({
+  initialText,
+  initialSaved,
+  onClose,
+  onSave,
+  onClear,
+}: {
+  initialText: string;
+  initialSaved: boolean;
+  onClose: () => void;
+  onSave: (text: string, saved: boolean) => void;
+  onClear: () => void;
+}) {
+  const [text, setText] = useState(initialText);
+  const [saved, setSaved] = useState(initialSaved);
+  const [saveToVault, setSaveToVault] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function handleFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 200_000) {
+      setError("文件超过 200KB，请精简后再导入。");
+      return;
+    }
+    try {
+      const content = await file.text();
+      setText(content);
+      setSaved(false);
+      setError("");
+      setNotice("");
+    } catch (caught) {
+      setError(`读取文件失败：${(caught as Error).message}`);
+    }
+  }
+
+  async function handleSave() {
+    if (!text.trim()) {
+      setError("简历不能为空。");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      if (saveToVault) {
+        await saveResume(text);
+      } else {
+        await clearResume();
+      }
+      onSave(text, saveToVault);
+    } catch (caught) {
+      setError(`保存到本机失败：${(caught as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleClear() {
+    try {
+      await clearResume();
+      setText("");
+      setSaved(false);
+      setSaveToVault(false);
+      onClear();
+      setError("");
+      setNotice("已清除本机保存。");
+    } catch (caught) {
+      setError(`清除失败：${(caught as Error).message}`);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="resume-modal-title"
+        className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
+          <div>
+            <h2 id="resume-modal-title" className="text-sm font-semibold">
+              本机简历
+            </h2>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              加密保存在浏览器；运行时不写入服务器文件。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSave();
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
+        >
+          <div>
+            <label htmlFor="resume-text" className="text-[11px] font-medium text-slate-500">
+              简历内容（Markdown / 纯文本）
+            </label>
+            <textarea
+              id="resume-text"
+              value={text}
+              onChange={(event) => {
+                setText(event.target.value);
+                setSaved(false);
+                setError("");
+                setNotice("");
+              }}
+              placeholder={"# 姓名\n**岗位 · 年限**\n\n## 工作经历\n- ..."}
+              spellCheck={false}
+              className="mt-1 h-64 w-full resize-y rounded-lg border border-slate-200 bg-slate-50/60 p-3 font-mono text-[12px] leading-5 text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-400">
+              {text.length.toLocaleString()} 字 · 最大 200KB
+            </span>
+            <label className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50">
+              导入 .md / .txt
+              <input
+                type="file"
+                accept=".md,.txt,text/markdown,text/plain"
+                className="hidden"
+                onChange={(event) => void handleFile(event)}
+              />
+            </label>
+          </div>
+
+          <label className="flex items-start gap-2 rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
+            <input
+              type="checkbox"
+              checked={saveToVault}
+              onChange={(event) => setSaveToVault(event.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-[#0e5c5c]"
+            />
+            <span className="text-[11px] leading-4 text-slate-600">
+              保存到本机安全存储（加密）
+              <span className="block text-[10px] text-slate-400">
+                与模型 Key 使用同一个浏览器 vault；公共电脑可取消，仅本次会话使用。
+              </span>
+            </span>
+          </label>
+
+          {saved ? (
+            <div className="flex items-center justify-between rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-[10px] text-emerald-700">
+              <span>已加密保存在本机</span>
+              <button
+                type="button"
+                onClick={() => void handleClear()}
+                className="rounded border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-50"
+              >
+                清除
+              </button>
+            </div>
+          ) : null}
+
+          <p className="text-[10px] leading-4 text-slate-400">
+            运行时后端会检索与 JD 相关的片段并发送给你配置的模型 API；不会写入服务器简历文件。
+          </p>
+
+          {notice ? (
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] leading-4 text-emerald-700">
+              {notice}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-4 text-rose-700">
+              {error}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#0e5c5c] px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c] disabled:opacity-50"
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }
 

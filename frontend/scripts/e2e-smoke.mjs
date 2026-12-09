@@ -4,16 +4,27 @@
  * Uses the locally installed Google Chrome via puppeteer-core.
  */
 import puppeteer from "puppeteer-core";
+import { readFileSync } from "node:fs";
 
 const CHROME =
   process.env.CHROME_PATH ??
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const URL = process.env.APP_URL ?? "http://localhost:3000/";
+const APP_URL = process.env.APP_URL ?? "http://localhost:3000/";
 const TEST_KEY = process.env.APPLYPILOT_TEST_API_KEY ?? "";
 const TEST_BASE =
   process.env.APPLYPILOT_TEST_BASE_URL ?? "https://api.khala.online";
 const TEST_MODEL =
   process.env.APPLYPILOT_TEST_MODEL ?? "deepseek-v4.1-flash";
+const RESUME_URL = new URL("../../backend/data/resume.md", import.meta.url);
+let RESUME_TEXT = "";
+try {
+  RESUME_TEXT = readFileSync(RESUME_URL, "utf8");
+} catch {
+  // handled below with a clear error
+}
+if (!RESUME_TEXT.trim()) {
+  throw new Error("backend/data/resume.md is required for the e2e smoke test");
+}
 
 const browser = await puppeteer.launch({
   executablePath: CHROME,
@@ -29,7 +40,7 @@ try {
   });
   page.on("pageerror", (err) => console.log("PAGE ERROR:", err.message));
 
-  await page.goto(URL, { waitUntil: "domcontentloaded" });
+  await page.goto(APP_URL, { waitUntil: "domcontentloaded" });
   await new Promise((resolve) => setTimeout(resolve, 1500));
 
   const settingsOpened = await page.evaluate(() => {
@@ -111,6 +122,73 @@ try {
       (item) => item.textContent?.trim() === "取消",
     );
     button?.click();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  const resumeOpened = await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((item) =>
+      /添加本机简历|本机简历已加载|本次会话简历/.test(item.textContent ?? ""),
+    );
+    button?.click();
+    return Boolean(button);
+  });
+  console.log("resume modal opened:", resumeOpened);
+  await page.waitForFunction(
+    () => Boolean(document.querySelector("#resume-text")),
+    { timeout: 10_000, polling: 200 },
+  );
+  await page.screenshot({ path: "/tmp/applypilot-resume.png", fullPage: false });
+  await page.$eval(
+    "#resume-text",
+    (element, value) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(element, value);
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    RESUME_TEXT,
+  );
+  await page.evaluate(() => {
+    document
+      .querySelector("#resume-text")
+      ?.closest("form")
+      ?.querySelector('button[type="submit"]')
+      ?.click();
+  });
+  await page.waitForFunction(() => !document.querySelector("#resume-text"), {
+    timeout: 15_000,
+    polling: 200,
+  });
+  console.log("resume saved to vault: true");
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  const resumeHeader = await page.evaluate(() =>
+    document.body.innerText.includes("本机简历已加载"),
+  );
+  console.log("resume survives reload:", resumeHeader);
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((item) => /本机简历已加载|本次会话简历|添加本机简历/.test(item.textContent ?? ""))
+      ?.click();
+  });
+  await page.waitForFunction(
+    () => Boolean(document.querySelector("#resume-text")),
+    { timeout: 10_000, polling: 200 },
+  );
+  const resumeLength = await page.evaluate(
+    () => document.querySelector("#resume-text")?.value?.length ?? 0,
+  );
+  console.log(
+    "decrypted resume length matches:",
+    resumeLength === RESUME_TEXT.trim().length,
+  );
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((item) => item.textContent?.trim() === "取消")
+      ?.click();
   });
   await new Promise((resolve) => setTimeout(resolve, 300));
 

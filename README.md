@@ -89,11 +89,21 @@ pnpm dev
 - 配置只存在当前浏览器/设备；清除站点数据或换浏览器需要重新填写；
 - 公共电脑可取消「保存到本机安全存储」，仅本次会话使用。
 
+### 4. 添加本机简历（只需一次）
+
+页面左侧「本机简历」→ 添加 / 编辑：
+
+- 粘贴 Markdown，或导入 `.md` / `.txt`；
+- 与模型 Key 一样用 Web Crypto 加密存入 IndexedDB；
+- 刷新、重启后自动解密，不需要再次输入；
+- 运行时后端只接收你本次请求里的简历做切块检索，**不会读取服务器简历文件**；
+- 相关片段会发送给你配置的模型 API；运行状态会保留被选中的证据片段，用于审批 / 修订。
+
 保存后选一个样例 JD →「开始生成」，约 30 秒后停在审批卡片。
 
-把简历 Markdown 放到 `backend/data/resume.md`（默认路径，已加入 `.gitignore`）。
+CLI / 评测仍可把简历放到 `backend/data/resume.md`（gitignored），Web 路径不需要它。
 
-### 4. Docker
+### 5. Docker
 
 ```bash
 docker compose up --build
@@ -101,7 +111,7 @@ docker compose up --build
 
 打开页面后在「模型设置」里填写即可；Docker 不需要模型相关的环境变量。
 
-### 5. CLI / 评测（可选）
+### 6. CLI / 评测（可选）
 
 评测脚本只在命令行读取号池变量，不读取项目文件，也不影响 Web 用户：
 
@@ -110,15 +120,17 @@ cd backend
 ANTHROPIC_BASE_URL=... ANTHROPIC_AUTH_TOKEN=... uv run python evals/run_eval.py
 ```
 
+CLI / 评测从 `backend/data/resume.md` 读取简历（默认路径，gitignored）；Web 用户不需要这个文件。
+
 ## API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/health` | 健康检查 |
-| `GET` | `/api/meta` | 当前模型、简历路径 |
+| `GET` | `/api/meta` | 当前模型与服务端默认值（不含密钥） |
 | `GET` | `/api/samples` | 内置样例 JD |
 | `POST` | `/api/llm/test` | 用当前 Base URL / Key / Model 发一次最小请求，测试连通性 |
-| `POST` | `/api/runs/stream` | 创建 run，SSE 返回节点事件，直到 `awaiting_approval` |
+| `POST` | `/api/runs/stream` | 创建 run；body 含 `jd_text`/`resume_text`/`llm`，SSE 返回节点事件直到 `awaiting_approval` |
 | `POST` | `/api/runs/{id}/approve` | `{decision: "approve"\|"revise", notes}`，恢复 checkpoint |
 | `GET` | `/api/runs/{id}` | run 状态、审批载荷、产物 |
 | `GET` | `/api/runs` | 最近运行 |
@@ -127,9 +139,9 @@ SSE 事件：`run_started`、`node`、`awaiting_approval`、`done`、`error`。
 
 ## 截图
 
-| 首页 | 模型设置 |
-|---|---|
-| ![首页](docs/home.png) | ![模型设置](docs/settings.png) |
+| 首页 | 模型设置 | 本机简历 |
+|---|---|---|
+| ![首页](docs/home.png) | ![模型设置](docs/settings.png) | ![本机简历](docs/resume.png) |
 
 | 审批 | 产出 |
 |---|---|
@@ -155,9 +167,9 @@ uv run python evals/run_eval.py
 
 | case | 关键词覆盖 | 自检分 | high issues | 耗时 |
 |---|---:|---:|---:|---:|
-| agent-engineer | 66.7% | 78 | 1 | 27.0s |
-| ai-native-fullstack | 100% | 78 | 2 | 25.7s |
-| frontend-platform | 80.0% | 78 | 0 | 27.0s |
+| agent-engineer | 83.3% | 78 | 1 | 27.2s |
+| ai-native-fullstack | 100% | 78 | 1 | 28.1s |
+| frontend-platform | 100% | 78 | 0 | 28.3s |
 
 ## 测试
 
@@ -179,7 +191,7 @@ applypilot/
 │   │   ├── prompts.py      # 分析 / 写作 / 评审提示词
 │   │   ├── store.py        # runs 表
 │   │   └── main.py         # FastAPI + SSE
-│   ├── data/               # resume.md（gitignored）+ 样例 JD
+│   ├── data/               # 样例 JD；可选本地 resume.md（CLI/评测，gitignored）
 │   ├── evals/              # golden set + runner
 │   └── tests/
 ├── frontend/
@@ -195,13 +207,14 @@ applypilot/
 ## 安全与隐私
 
 - **本机加密保管**：AES-GCM 加密，密钥由浏览器生成且不可导出；密文与密钥都在 IndexedDB，明文只在内存中出现。
-- **服务端不存储**：Key 随本次请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会脱敏。
+- **服务端不存储密钥**：Key 随本次请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会脱敏。
+- **简历也是本机保管**：简历加密存在同一浏览器 vault；运行时随请求发送，服务端不再读取 `backend/data/resume.md`。被选中的证据片段会进入运行状态（用于审批/修订），但完整简历不进入 checkpoint。
 - **不是零风险**：同源 XSS 仍可让浏览器代为解密；页面通过 CSP 限制外部脚本，部署必须使用 HTTPS、避免引入第三方脚本。
 - **清除入口**：模型设置里有「清除本机保存」；清除站点数据也会一并删除。
 - **Base URL 防护**：只允许 https 公网地址；私有 / 回环 / 保留地址会被拒绝。本地网关调试需显式设置 `APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS=true`。
 - **JD 抓取防护**：同样拒绝内网地址，并限制响应 2MB。
 - **部署建议**：HTTPS；反向代理不要记录请求体；公开部署建议加访问码、限流和预算上限。
-- 仓库不包含模型配置；简历与 SQLite 数据库在 `.gitignore` 中。
+- 仓库不包含模型配置或简历；本地 SQLite 数据库在 `.gitignore` 中。
 
 服务端行为开关（通过 shell 环境变量设置，不是模型配置，Web 用户无需接触）：
 
@@ -213,10 +226,11 @@ applypilot/
 
 ## 已知限制 / 下一步
 
-- 只支持一份简历源；多版本简历选择是下一步。
+- 每个浏览器一份本机简历；多版本 / 跨设备简历选择是下一步。
 - 检索是关键词 + 字符 bigram，没有 embedding；对长尾同义词弱。
 - 没有鉴权与多租户；SQLite 单实例。
-- 加密保管按浏览器/设备生效，不支持跨设备同步；清除站点数据会丢失配置。跨设备需要账号体系 + 服务端加密 vault。
+- 加密保管按浏览器/设备生效，不支持跨设备同步；清除站点数据会丢失配置与简历。跨设备需要账号体系 + 服务端加密 vault。
+- 运行 checkpoint 可能保留被选中的证据片段（审批/修订需要），完整简历不进入 checkpoint。
 - 产物是「定制要点 + 求职信」Markdown，尚未导出完整 ATS 单页 PDF / DOCX。
 - JD URL 抓取有 SSRF 黑名单，但没有域名白名单；对动态渲染页面无效。
 - 号池模型的可用性和延迟会变化；`APPLYPILOT_DISABLE_THINKING=true` 显著降低延迟。

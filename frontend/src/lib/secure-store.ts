@@ -19,6 +19,7 @@ const DB_NAME = "applypilot-vault";
 const STORE = "kv";
 const KEY_ID = "vault-key";
 const DATA_ID = "llm-credentials";
+const RESUME_ID = "resume-text";
 const LEGACY_KEY = "applypilot.llm";
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -78,47 +79,69 @@ async function getOrCreateKey(): Promise<CryptoKey> {
   return key;
 }
 
-export async function saveCredentials(credentials: LLMCredentials): Promise<void> {
-  const key = await getOrCreateKey();
+async function saveEncrypted(key: string, value: unknown): Promise<void> {
+  const cryptoKey = await getOrCreateKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = new TextEncoder().encode(JSON.stringify(credentials));
+  const plaintext = new TextEncoder().encode(JSON.stringify(value));
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
-    key,
+    cryptoKey,
     plaintext,
   );
-  await setValue(DATA_ID, {
+  await setValue(key, {
     version: 1,
     iv: Array.from(iv),
     ciphertext: Array.from(new Uint8Array(ciphertext)),
   });
 }
 
-export async function loadCredentials(): Promise<LLMCredentials | null> {
+async function loadEncrypted<T>(key: string): Promise<T | null> {
   try {
     if (!globalThis.crypto?.subtle) return null;
     const blob = await getValue<{
       version: number;
       iv: number[];
       ciphertext: number[];
-    }>(DATA_ID);
+    }>(key);
     if (!blob) return null;
-    const key = await getValue<CryptoKey>(KEY_ID);
-    if (!key) return null;
+    const cryptoKey = await getValue<CryptoKey>(KEY_ID);
+    if (!cryptoKey) return null;
     const plaintext = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: new Uint8Array(blob.iv) },
-      key,
+      cryptoKey,
       new Uint8Array(blob.ciphertext),
     );
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as LLMCredentials;
-    return parsed.api_key ? parsed : null;
+    return JSON.parse(new TextDecoder().decode(plaintext)) as T;
   } catch {
     return null;
   }
 }
 
+export async function saveCredentials(credentials: LLMCredentials): Promise<void> {
+  await saveEncrypted(DATA_ID, credentials);
+}
+
+export async function loadCredentials(): Promise<LLMCredentials | null> {
+  const parsed = await loadEncrypted<LLMCredentials>(DATA_ID);
+  return parsed?.api_key ? parsed : null;
+}
+
 export async function clearCredentials(): Promise<void> {
-  await Promise.all([deleteValue(DATA_ID), deleteValue(KEY_ID)]);
+  // Keep the vault key: the resume may still be encrypted with it.
+  await deleteValue(DATA_ID);
+}
+
+export async function saveResume(text: string): Promise<void> {
+  await saveEncrypted(RESUME_ID, { text });
+}
+
+export async function loadResume(): Promise<string | null> {
+  const parsed = await loadEncrypted<{ text: string }>(RESUME_ID);
+  return parsed?.text?.trim() ? parsed.text : null;
+}
+
+export async function clearResume(): Promise<void> {
+  await deleteValue(RESUME_ID);
 }
 
 /** Move the old plaintext localStorage entry into the encrypted vault. */
