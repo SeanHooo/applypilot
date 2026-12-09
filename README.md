@@ -75,6 +75,15 @@ uv sync
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
+或者从仓库根目录直接启动（推荐，避免 CWD 问题）：
+
+```bash
+./scripts/dev.sh backend
+```
+
+> `uv run uvicorn app.main:app ...` 必须在 `backend/` 目录下执行。在仓库根目录直接运行会报
+> `Failed to spawn: uvicorn`，因为根目录没有后端项目对应的 uv 环境。
+
 ### 3. 启动前端
 
 ```bash
@@ -82,6 +91,8 @@ cd frontend
 pnpm install
 pnpm dev
 ```
+
+或者从仓库根目录：`./scripts/dev.sh frontend`。
 
 打开 <http://localhost:3000>，点一个样例 JD，再点「开始生成」，约 30 秒后会停在审批卡片。
 
