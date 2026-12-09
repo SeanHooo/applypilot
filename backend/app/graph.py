@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import ipaddress
-import socket
 from datetime import UTC, datetime
 from typing import Any, TypedDict
-from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -15,6 +12,7 @@ from . import prompts
 from .config import Settings
 from .llm import LLM, add_usage
 from .retrieval import format_evidence, retrieve
+from .safety import assert_public_url
 
 MAX_JD_CHARS = 12_000
 
@@ -92,30 +90,6 @@ def _normalize_critique(value: Any) -> dict[str, Any]:
         "issues": issues,
         "verdict": "revise" if data.get("verdict") == "revise" else "approve",
     }
-
-
-def assert_public_url(url: str) -> None:
-    """Reject non-HTTP schemes and private / loopback destinations (SSRF guard)."""
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError("JD 链接必须是 http/https")
-    host = parsed.hostname
-    if not host:
-        raise ValueError("JD 链接缺少主机名")
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        raise ValueError(f"无法解析域名：{host}") from exc
-    for info in infos:
-        address = ipaddress.ip_address(info[4][0])
-        if (
-            address.is_private
-            or address.is_loopback
-            or address.is_link_local
-            or address.is_reserved
-            or address.is_multicast
-        ):
-            raise ValueError("不允许访问内网或保留地址")
 
 
 async def fetch_jd(url: str) -> str:

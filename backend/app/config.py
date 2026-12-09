@@ -30,6 +30,12 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("APPLYPILOT_AUTO_REVISE", "AUTO_REVISE"),
     )
+    allow_private_llm_hosts: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS", "ALLOW_PRIVATE_LLM_HOSTS"
+        ),
+    )
 
     data_dir: Path = Path("data")
     resume_path: Path = Field(

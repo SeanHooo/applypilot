@@ -27,6 +27,27 @@ try {
   await page.goto(URL, { waitUntil: "domcontentloaded" });
   await new Promise((resolve) => setTimeout(resolve, 1500));
 
+  const settingsOpened = await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((item) =>
+      /模型设置|服务器默认 Key|我的 Key|配置模型/.test(item.textContent ?? ""),
+    );
+    button?.click();
+    return Boolean(button);
+  });
+  console.log("settings opened:", settingsOpened);
+  await page.waitForFunction(
+    () => document.body.innerText.includes("API Base URL"),
+    { timeout: 10_000, polling: 200 },
+  );
+  await page.screenshot({ path: "/tmp/applypilot-settings.png", fullPage: false });
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "取消",
+    );
+    button?.click();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
   const picked = await page.evaluate(() => {
     const button = [...document.querySelectorAll("button")].find((item) =>
       item.textContent?.includes("AI Agent 工程师"),

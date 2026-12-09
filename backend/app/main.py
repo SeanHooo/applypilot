@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,11 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
 from .graph import build_graph
-from .llm import LLM
+from .llm import LLM, LLMCredentials, LLMError, resolve_credentials
 from .store import RunStore
 
 APP_VERSION = "0.1.0"
@@ -44,12 +45,11 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(f"Resume file not found: {settings.resume_path}")
 
     store = RunStore(settings.db_path)
-    llm = LLM(settings)
 
     async with AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_path)) as saver:
         app.state.settings = settings
         app.state.store = store
-        app.state.graph = build_graph(llm, settings, saver)
+        app.state.saver = saver
         yield
 
 
@@ -62,28 +62,71 @@ app.add_middleware(
 )
 
 
+class LLMOverride(BaseModel):
+    """Per-request model settings supplied by the browser.
+
+    The key is used for this request only. It is never written to the runs
+    table, the LangGraph checkpoint, or logs.
+    """
+
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=120)
+
+    @field_validator("base_url", "api_key", "model")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
 class StartRequest(BaseModel):
     jd_text: str = ""
     jd_url: str = ""
     resume_text: str | None = None
+    llm: LLMOverride | None = None
 
 
 class ApprovalRequest(BaseModel):
     decision: Literal["approve", "revise"]
     notes: str = Field(default="", max_length=2000)
+    llm: LLMOverride | None = None
 
 
 def _config(run_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": run_id}}
 
 
+def _redact(message: str, secret: str | None) -> str:
+    if secret and secret in message:
+        return message.replace(secret, "***")
+    return message
+
+
+def _resolve_llm(settings: Settings, override: LLMOverride | None) -> LLM:
+    credentials: LLMCredentials = resolve_credentials(
+        settings,
+        base_url=override.base_url if override else None,
+        auth_token=override.api_key if override else None,
+        model=override.model if override else None,
+    )
+    try:
+        return LLM(settings, credentials)
+    except LLMError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 async def stream_graph(
     request: Request,
     run_id: str,
     graph_input: Any,
+    llm: LLM,
 ) -> AsyncIterator[str]:
+    settings: Settings = request.app.state.settings
     store: RunStore = request.app.state.store
-    graph = request.app.state.graph
+    graph = build_graph(llm, settings, request.app.state.saver)
     config = _config(run_id)
 
     try:
@@ -131,8 +174,9 @@ async def stream_graph(
             },
         )
     except Exception as exc:  # noqa: BLE001 - keep the stream open long enough to report
-        store.update(run_id, status="failed", error=str(exc))
-        yield sse("error", {"run_id": run_id, "message": str(exc)})
+        message = _redact(str(exc), llm.auth_token)
+        store.update(run_id, status="failed", error=message)
+        yield sse("error", {"run_id": run_id, "message": message})
 
 
 @app.get("/api/health")
@@ -142,6 +186,7 @@ async def health(request: Request) -> dict[str, Any]:
         "ok": True,
         "version": APP_VERSION,
         "model": settings.model,
+        "server_llm_configured": bool(settings.anthropic_auth_token),
         "resume_exists": settings.resume_path.exists(),
     }
 
@@ -153,8 +198,35 @@ async def meta(request: Request) -> dict[str, Any]:
         "version": APP_VERSION,
         "model": settings.model,
         "base_url": settings.anthropic_base_url,
+        "server_llm_configured": bool(settings.anthropic_auth_token),
+        "server_defaults": {
+            "base_url": settings.anthropic_base_url,
+            "model": settings.model,
+        },
         "resume_path": str(settings.resume_path),
         "resume_exists": settings.resume_path.exists(),
+    }
+
+
+@app.post("/api/llm/test")
+async def test_llm(request: Request, body: LLMOverride) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    llm = _resolve_llm(settings, body)
+    started = time.perf_counter()
+    try:
+        result = await llm.text("你是连通性测试助手。", "只回复 OK", max_tokens=16)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=_redact(str(exc), llm.auth_token),
+        ) from exc
+    return {
+        "ok": True,
+        "model": llm.model,
+        "base_url": llm.base_url,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+        "reply": result.text[:40],
+        "usage": result.usage,
     }
 
 
@@ -185,10 +257,11 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
     if not resume_text:
         resume_text = settings.resume_path.read_text(encoding="utf-8")
 
+    llm = _resolve_llm(settings, body.llm)
     run_id = uuid.uuid4().hex[:12]
     store.create(
         run_id,
-        model=settings.model,
+        model=llm.model,
         jd_text=body.jd_text,
         jd_url=body.jd_url,
     )
@@ -204,9 +277,9 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
     async def generator() -> AsyncIterator[str]:
         yield sse(
             "run_started",
-            {"run_id": run_id, "model": settings.model},
+            {"run_id": run_id, "model": llm.model},
         )
-        async for event in stream_graph(request, run_id, initial_state):
+        async for event in stream_graph(request, run_id, initial_state, llm):
             yield event
 
     return StreamingResponse(
@@ -234,6 +307,8 @@ async def approve_run(
             detail=f"run is {run['status']}, not awaiting approval",
         )
 
+    settings: Settings = request.app.state.settings
+    llm = _resolve_llm(settings, body.llm)
     store.update(run_id, status="running", error="")
     resume_value = {"decision": body.decision, "notes": body.notes}
 
@@ -243,7 +318,7 @@ async def approve_run(
             {"run_id": run_id, "decision": body.decision},
         )
         async for event in stream_graph(
-            request, run_id, Command(resume=resume_value)
+            request, run_id, Command(resume=resume_value), llm
         ):
             yield event
 

@@ -58,7 +58,11 @@ type Meta = {
   resume_path: string;
   resume_exists: boolean;
   base_url: string;
+  server_llm_configured: boolean;
+  server_defaults: { base_url: string; model: string };
 };
+
+type StoredLLM = { base_url: string; api_key: string; model: string };
 
 type StepStatus = "pending" | "running" | "done" | "error";
 type Phase = "idle" | "running" | "awaiting" | "done" | "error";
@@ -135,6 +139,11 @@ export default function Home() {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [activeSample, setActiveSample] = useState<string | null>(null);
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [llmBase, setLlmBase] = useState("");
+  const [llmKey, setLlmKey] = useState("");
+  const [llmModel, setLlmModel] = useState("");
+  const [rememberKey, setRememberKey] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [steps, setSteps] = useState<Record<string, StepStatus>>(initialSteps);
   const [runId, setRunId] = useState<string | null>(null);
@@ -163,9 +172,33 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem("applypilot.llm");
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<StoredLLM>;
+          if (saved.base_url) setLlmBase(saved.base_url);
+          if (saved.api_key) {
+            setLlmKey(saved.api_key);
+            setRememberKey(true);
+          }
+          if (saved.model) setLlmModel(saved.model);
+        }
+      } catch {
+        /* ignore malformed local settings */
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     fetch("/api/backend/meta", { cache: "no-store" })
       .then((response) => response.json())
-      .then((data: Meta) => setMeta(data))
+      .then((data: Meta) => {
+        setMeta(data);
+        setLlmBase((current) => current || data.server_defaults.base_url);
+        setLlmModel((current) => current || data.server_defaults.model);
+      })
       .catch(() => undefined);
     fetch("/api/backend/samples", { cache: "no-store" })
       .then((response) => response.json())
@@ -274,6 +307,37 @@ export default function Home() {
     [handleEvent],
   );
 
+  function llmPayload() {
+    return {
+      base_url: llmBase.trim(),
+      api_key: llmKey.trim(),
+      model: llmModel.trim(),
+    };
+  }
+
+  function saveSettings(values: StoredLLM & { remember: boolean }) {
+    const base = values.base_url.trim();
+    const key = values.api_key.trim();
+    const model = values.model.trim();
+    if (!base || !model) return;
+    try {
+      if (values.remember && key) {
+        window.localStorage.setItem(
+          "applypilot.llm",
+          JSON.stringify({ base_url: base, api_key: key, model }),
+        );
+      } else {
+        window.localStorage.removeItem("applypilot.llm");
+      }
+    } catch {
+      /* storage can be unavailable in private mode */
+    }
+    setLlmBase(base);
+    setLlmKey(key);
+    setLlmModel(model);
+    setRememberKey(values.remember);
+  }
+
   async function startRun() {
     if (!jd.trim() && !jdUrl.trim()) {
       setError("请粘贴 JD 文本，或填写一个 JD 链接。");
@@ -288,11 +352,19 @@ export default function Home() {
     setPhase("running");
     setSteps({ ...initialSteps(), ingest: "running" });
     try {
-      await consume("/api/backend/runs/stream", { jd_text: jd, jd_url: jdUrl });
+      await consume("/api/backend/runs/stream", {
+        jd_text: jd,
+        jd_url: jdUrl,
+        llm: llmPayload(),
+      });
     } catch (caught) {
       if ((caught as Error).name !== "AbortError") {
-        setError((caught as Error).message);
+        const message = (caught as Error).message;
+        setError(message);
         setPhase("error");
+        if (message.includes("API Key") || message.includes("Base URL")) {
+          setSettingsOpen(true);
+        }
       }
     }
     refreshRuns();
@@ -310,12 +382,20 @@ export default function Home() {
       revise: decision === "revise" ? "running" : previous.revise,
     }));
     try {
-      await consume(`/api/backend/runs/${id}/approve`, { decision, notes });
+      await consume(`/api/backend/runs/${id}/approve`, {
+        decision,
+        notes,
+        llm: llmPayload(),
+      });
       setNotes("");
     } catch (caught) {
       if ((caught as Error).name !== "AbortError") {
-        setError((caught as Error).message);
+        const message = (caught as Error).message;
+        setError(message);
         setPhase("error");
+        if (message.includes("API Key") || message.includes("Base URL")) {
+          setSettingsOpen(true);
+        }
       }
     }
     refreshRuns();
@@ -399,8 +479,26 @@ export default function Home() {
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-mono text-slate-600">
-              {meta?.model ?? "loading model"}
+              {llmModel || meta?.server_defaults.model || meta?.model || "loading model"}
             </span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                llmKey
+                  ? "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                  : meta?.server_llm_configured
+                    ? "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                    : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+              }`}
+            >
+              <GearIcon />
+              {llmKey
+                ? "我的 Key"
+                : meta?.server_llm_configured
+                  ? "服务器默认 Key"
+                  : "配置模型"}
+            </button>
             <span
               className={`rounded-full border px-2.5 py-1 font-medium ${
                 !meta
@@ -414,6 +512,19 @@ export default function Home() {
             </span>
           </div>
         </header>
+
+        {meta && !meta.server_llm_configured && !llmKey ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12px] text-amber-800">
+            <span>当前没有可用的模型 Key，填写后才能运行 Agent。</span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="rounded-lg bg-amber-900 px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-amber-950"
+            >
+              打开模型设置
+            </button>
+          </div>
+        ) : null}
 
         <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[370px_minmax(0,1fr)]">
           <aside className="flex flex-col gap-4">
@@ -647,6 +758,21 @@ export default function Home() {
           </section>
         </div>
       </div>
+
+      {settingsOpen ? (
+        <SettingsModal
+          initialBase={llmBase}
+          initialKey={llmKey}
+          initialModel={llmModel}
+          initialRemember={rememberKey}
+          serverConfigured={Boolean(meta?.server_llm_configured)}
+          onClose={() => setSettingsOpen(false)}
+          onSave={(values) => {
+            saveSettings(values);
+            setSettingsOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -821,6 +947,269 @@ function ApprovalCard({
         </div>
       </div>
     </section>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+      />
+      <path
+        d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.12.4.4.74.77.95.27.16.58.24.9.24H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.81Z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function SettingsModal({
+  initialBase,
+  initialKey,
+  initialModel,
+  initialRemember,
+  serverConfigured,
+  onClose,
+  onSave,
+}: {
+  initialBase: string;
+  initialKey: string;
+  initialModel: string;
+  initialRemember: boolean;
+  serverConfigured: boolean;
+  onClose: () => void;
+  onSave: (values: StoredLLM & { remember: boolean }) => void;
+}) {
+  const [base, setBase] = useState(initialBase);
+  const [apiKey, setApiKey] = useState(initialKey);
+  const [model, setModel] = useState(initialModel);
+  const [remember, setRemember] = useState(initialRemember);
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [error, setError] = useState("");
+
+  function validate(): boolean {
+    if (!base.trim() || !model.trim()) {
+      setError("Base URL 和模型名称不能为空。");
+      return false;
+    }
+    if (!apiKey.trim() && !serverConfigured) {
+      setError("服务器没有默认 Key，请填写 API Key。");
+      return false;
+    }
+    setError("");
+    return true;
+  }
+
+  function handleSave() {
+    if (!validate()) return;
+    onSave({ base_url: base, api_key: apiKey, model, remember });
+  }
+
+  async function handleTest() {
+    if (!validate()) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const response = await fetch("/api/backend/llm/test", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          base_url: base.trim(),
+          api_key: apiKey.trim(),
+          model: model.trim(),
+        }),
+      });
+      const data = (await response.json()) as {
+        detail?: string;
+        model?: string;
+        latency_ms?: number;
+      };
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      setTestResult({
+        ok: true,
+        message: `连接成功 · ${data.model} · ${data.latency_ms}ms`,
+      });
+    } catch (caught) {
+      setTestResult({ ok: false, message: (caught as Error).message });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="llm-settings-title"
+        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
+          <div>
+            <h2 id="llm-settings-title" className="text-sm font-semibold">
+              模型设置
+            </h2>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Key 只用于你的请求；后端不落库、不写日志。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSave();
+          }}
+          className="space-y-3 px-5 py-4"
+        >
+          <div>
+            <label htmlFor="llm-base" className="text-[11px] font-medium text-slate-500">
+              API Base URL
+            </label>
+            <input
+              id="llm-base"
+              value={base}
+              onChange={(event) => {
+                setBase(event.target.value);
+                setTestResult(null);
+              }}
+              placeholder="https://api.khala.online"
+              autoComplete="off"
+              spellCheck={false}
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 font-mono text-[12px] outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+            />
+          </div>
+          <div>
+            <label htmlFor="llm-key" className="text-[11px] font-medium text-slate-500">
+              API Key
+            </label>
+            <div className="relative mt-1">
+              <input
+                id="llm-key"
+                type={showKey ? "text" : "password"}
+                value={apiKey}
+                onChange={(event) => {
+                  setApiKey(event.target.value);
+                  setTestResult(null);
+                }}
+                placeholder={serverConfigured ? "留空则使用服务器默认 Key" : "sk-..."}
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 pr-14 font-mono text-[12px] outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey(!showKey)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[10px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+              >
+                {showKey ? "隐藏" : "显示"}
+              </button>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="llm-model" className="text-[11px] font-medium text-slate-500">
+              Model
+            </label>
+            <input
+              id="llm-model"
+              value={model}
+              onChange={(event) => {
+                setModel(event.target.value);
+                setTestResult(null);
+              }}
+              placeholder="deepseek-v4.1-flash"
+              autoComplete="off"
+              spellCheck={false}
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 font-mono text-[12px] outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+            />
+          </div>
+
+          <label className="flex items-start gap-2 rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(event) => setRemember(event.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-[#0e5c5c]"
+            />
+            <span className="text-[11px] leading-4 text-slate-600">
+              记住到本机浏览器（localStorage）
+              <span className="block text-[10px] text-slate-400">
+                仅在你信任的设备上勾选；公共电脑请勿保存。
+              </span>
+            </span>
+          </label>
+
+          <p className="text-[10px] leading-4 text-slate-400">
+            {serverConfigured
+              ? "服务器已配置默认 Key；这里的 Key 会覆盖它。"
+              : "服务器没有默认 Key，必须在这里填写才能运行。"}
+            留空时使用服务器默认配置。
+          </p>
+
+          {testResult ? (
+            <p
+              className={`rounded-lg border px-3 py-2 text-[11px] leading-4 ${
+                testResult.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-rose-200 bg-rose-50 text-rose-700"
+              }`}
+            >
+              {testResult.message}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-4 text-rose-700">
+              {error}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleTest()}
+              disabled={testing}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              {testing ? <Spinner /> : null}
+              测试连接
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-[#0e5c5c] px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c]"
+            >
+              保存
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }
 

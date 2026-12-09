@@ -9,6 +9,7 @@ from typing import Any
 import anthropic
 
 from .config import Settings
+from .safety import assert_safe_base_url
 
 
 class LLMError(RuntimeError):
@@ -27,6 +28,28 @@ class LLMResult:
 @dataclass
 class ToolTrace:
     steps: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class LLMCredentials:
+    base_url: str
+    auth_token: str
+    model: str
+
+
+def resolve_credentials(
+    settings: Settings,
+    *,
+    base_url: str | None = None,
+    auth_token: str | None = None,
+    model: str | None = None,
+) -> LLMCredentials:
+    """Request values win; empty values fall back to the server .env."""
+    return LLMCredentials(
+        base_url=(base_url or settings.anthropic_base_url).strip().rstrip("/"),
+        auth_token=(auth_token or settings.anthropic_auth_token).strip(),
+        model=(model or settings.model).strip(),
+    )
 
 
 def add_usage(*usages: dict[str, int] | None) -> dict[str, int]:
@@ -63,28 +86,44 @@ def _extract_json(text: str) -> Any | None:
 class LLM:
     """Thin async wrapper around an Anthropic-compatible Messages endpoint."""
 
-    def __init__(self, settings: Settings):
-        if not settings.anthropic_auth_token:
-            raise LLMError(
-                "ANTHROPIC_AUTH_TOKEN is empty. Export it or put it in backend/.env."
-            )
+    def __init__(
+        self,
+        settings: Settings,
+        credentials: LLMCredentials | None = None,
+    ):
         self.settings = settings
+        self.credentials = credentials or resolve_credentials(settings)
+        self.base_url = self.credentials.base_url
+        self.auth_token = self.credentials.auth_token
+        self.model = self.credentials.model
+        if not self.auth_token:
+            raise LLMError(
+                "缺少 API Key：请在前端「模型设置」中填写，或在 backend/.env 配置。"
+            )
+        if not self.model:
+            raise LLMError("缺少模型名称。")
+        try:
+            assert_safe_base_url(
+                self.base_url,
+                allow_private=settings.allow_private_llm_hosts,
+            )
+        except ValueError as exc:
+            raise LLMError(str(exc)) from exc
+
         base_kwargs = {
-            "base_url": settings.anthropic_base_url,
+            "base_url": self.base_url,
             "timeout": settings.request_timeout,
             "max_retries": 2,
         }
         try:
             self.client = anthropic.AsyncAnthropic(
-                auth_token=settings.anthropic_auth_token, **base_kwargs
+                auth_token=self.auth_token, **base_kwargs
             )
         except TypeError:
             # Older SDKs without auth_token: send the bearer header ourselves.
             self.client = anthropic.AsyncAnthropic(
                 api_key="gateway",
-                default_headers={
-                    "Authorization": f"Bearer {settings.anthropic_auth_token}"
-                },
+                default_headers={"Authorization": f"Bearer {self.auth_token}"},
                 **base_kwargs,
             )
 
@@ -98,7 +137,7 @@ class LLM:
         max_tokens: int | None = None,
     ) -> LLMResult:
         kwargs: dict[str, Any] = {
-            "model": self.settings.model,
+            "model": self.model,
             "system": system,
             "messages": messages,
             "max_tokens": max_tokens or self.settings.max_tokens,

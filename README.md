@@ -55,7 +55,12 @@ FastAPI  ── SSE ──▶ 浏览器
 
 ## 快速开始
 
-### 1. 配置模型
+### 1. 配置模型（二选一）
+
+**前端填写（推荐）**：启动后在页面右上角打开「模型设置」，填写 Base URL / API Key / Model。
+Key 只随本次请求发送，不落库、不写日志；勾选「记住」才会写入本机 localStorage。
+
+**后端默认值（可选）**：
 
 ```bash
 cd backend
@@ -64,6 +69,7 @@ cp .env.example .env
 ```
 
 如果 shell 里已经有 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN`（Claude Code 的号池配置），可以跳过 `.env`。
+配置了后端默认值后，前端 Key 留空即可使用；评测脚本也需要后端默认值。
 
 把简历 Markdown 放到 `backend/data/resume.md`（默认路径，已加入 `.gitignore`）。
 
@@ -106,7 +112,7 @@ make frontend-install frontend-dev # 终端 2
 ### 4. Docker
 
 ```bash
-export ANTHROPIC_AUTH_TOKEN=...
+export ANTHROPIC_AUTH_TOKEN=...   # 可选；也可以启动后在页面里填写
 export ANTHROPIC_BASE_URL=https://api.khala.online   # 可选
 docker compose up --build
 ```
@@ -120,6 +126,7 @@ docker compose up --build
 | `GET` | `/api/health` | 健康检查 |
 | `GET` | `/api/meta` | 当前模型、简历路径 |
 | `GET` | `/api/samples` | 内置样例 JD |
+| `POST` | `/api/llm/test` | 用当前 Base URL / Key / Model 发一次最小请求，测试连通性 |
 | `POST` | `/api/runs/stream` | 创建 run，SSE 返回节点事件，直到 `awaiting_approval` |
 | `POST` | `/api/runs/{id}/approve` | `{decision: "approve"\|"revise", notes}`，恢复 checkpoint |
 | `GET` | `/api/runs/{id}` | run 状态、审批载荷、产物 |
@@ -128,6 +135,10 @@ docker compose up --build
 SSE 事件：`run_started`、`node`、`awaiting_approval`、`done`、`error`。
 
 ## 截图
+
+| 首页 | 模型设置 |
+|---|---|
+| ![首页](docs/home.png) | ![模型设置](docs/settings.png) |
 
 | 审批 | 产出 |
 |---|---|
@@ -189,11 +200,26 @@ applypilot/
 └── docker-compose.yml
 ```
 
+## 安全与隐私
+
+- **BYOK**：前端填写的 Key 只随请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会做脱敏。
+- **本地记住是可选**：仅当勾选「记住」时写入浏览器 localStorage；公共电脑不要勾选。
+- **Base URL 防护**：只允许 https 公网地址；私有 / 回环 / 保留地址会被拒绝。本地网关调试需显式设置 `APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS=true`。
+- **JD 抓取防护**：同样拒绝内网地址，并限制响应 2MB。
+- **部署建议**：必须使用 HTTPS；反向代理不要记录请求体；公开部署建议加访问码、限流和预算上限，或只允许访客自带 Key。
+- 简历、SQLite 数据库和 `.env` 都在 `.gitignore` 中。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APPLYPILOT_AUTO_REVISE` | `false` | 自检后是否自动重写一次 |
+| `APPLYPILOT_DISABLE_THINKING` | `true` | 关闭 reasoning block，降低延迟 |
+| `APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS` | `false` | 是否允许 http://localhost 等本地模型网关 |
+
 ## 已知限制 / 下一步
 
 - 只支持一份简历源；多版本简历选择是下一步。
 - 检索是关键词 + 字符 bigram，没有 embedding；对长尾同义词弱。
-- 没有鉴权与多租户；SQLite 单实例。
+- 没有鉴权与多租户；SQLite 单实例。公开部署时服务器默认 Key 会被所有访客使用。
 - 产物是「定制要点 + 求职信」Markdown，尚未导出完整 ATS 单页 PDF / DOCX。
 - JD URL 抓取有 SSRF 黑名单，但没有域名白名单；对动态渲染页面无效。
 - 号池模型的可用性和延迟会变化；`APPLYPILOT_DISABLE_THINKING=true` 显著降低延迟。
@@ -206,6 +232,7 @@ applypilot/
 - **怎么防编造**：证据先检索再写作，每条 bullet 带 evidence id，critic 独立评分。
 - **怎么评测**：golden JD、关键词覆盖、高风险问题、延迟；回归失败直接非 0 退出。
 - **怎么控成本/延迟**：关闭 thinking、限制输出长度、默认跳过自动修订、按节点拆分调用。
+- **BYOK 的边界**：Key 只在请求内使用，不落库；Base URL 做 SSRF 校验；本地记住是显式 opt-in。
 - **失败模式**：JSON 截断自动重试、模型不可用、URL 抓取失败、非交互审批超时。
 
 更完整的技术取舍见 [DECISIONS.md](DECISIONS.md)。
