@@ -4,6 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import {
+  clearCredentials,
+  loadCredentials,
+  migrateLegacyCredentials,
+  saveCredentials,
+} from "@/lib/secure-store";
+
 type DraftBullet = { text: string; evidence_ids: string[] };
 type Draft = {
   headline: string;
@@ -142,7 +149,7 @@ export default function Home() {
   const [llmBase, setLlmBase] = useState("");
   const [llmKey, setLlmKey] = useState("");
   const [llmModel, setLlmModel] = useState("");
-  const [rememberKey, setRememberKey] = useState(false);
+  const [vaultSaved, setVaultSaved] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [steps, setSteps] = useState<Record<string, StepStatus>>(initialSteps);
@@ -172,23 +179,22 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      try {
-        const raw = window.localStorage.getItem("applypilot.llm");
-        if (raw) {
-          const saved = JSON.parse(raw) as Partial<StoredLLM>;
-          if (saved.base_url) setLlmBase(saved.base_url);
-          if (saved.api_key) {
-            setLlmKey(saved.api_key);
-            setRememberKey(true);
-          }
-          if (saved.model) setLlmModel(saved.model);
-        }
-      } catch {
-        /* ignore malformed local settings */
-      }
+      void (async () => {
+        const legacy = await migrateLegacyCredentials();
+        const credentials = legacy ?? (await loadCredentials());
+        if (cancelled || !credentials) return;
+        setLlmBase(credentials.base_url || "");
+        setLlmKey(credentials.api_key);
+        setLlmModel(credentials.model || "");
+        setVaultSaved(true);
+      })();
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -315,27 +321,11 @@ export default function Home() {
     };
   }
 
-  function saveSettings(values: StoredLLM & { remember: boolean }) {
-    const base = values.base_url.trim();
-    const key = values.api_key.trim();
-    const model = values.model.trim();
-    if (!base || !model) return;
-    try {
-      if (values.remember && key) {
-        window.localStorage.setItem(
-          "applypilot.llm",
-          JSON.stringify({ base_url: base, api_key: key, model }),
-        );
-      } else {
-        window.localStorage.removeItem("applypilot.llm");
-      }
-    } catch {
-      /* storage can be unavailable in private mode */
-    }
-    setLlmBase(base);
-    setLlmKey(key);
-    setLlmModel(model);
-    setRememberKey(values.remember);
+  function applySettings(values: StoredLLM, saved: boolean) {
+    setLlmBase(values.base_url.trim());
+    setLlmKey(values.api_key.trim());
+    setLlmModel(values.model.trim());
+    setVaultSaved(saved);
   }
 
   async function startRun() {
@@ -493,11 +483,13 @@ export default function Home() {
               }`}
             >
               <GearIcon />
-              {llmKey
-                ? "我的 Key"
-                : meta?.server_llm_configured
-                  ? "服务器默认 Key"
-                  : "配置模型"}
+              {vaultSaved
+                ? "本机已加密保存"
+                : llmKey
+                  ? "本次会话 Key"
+                  : meta?.server_llm_configured
+                    ? "服务器默认 Key"
+                    : "配置模型"}
             </button>
             <span
               className={`rounded-full border px-2.5 py-1 font-medium ${
@@ -764,13 +756,14 @@ export default function Home() {
           initialBase={llmBase}
           initialKey={llmKey}
           initialModel={llmModel}
-          initialRemember={rememberKey}
+          initialSaved={vaultSaved}
           serverConfigured={Boolean(meta?.server_llm_configured)}
           onClose={() => setSettingsOpen(false)}
-          onSave={(values) => {
-            saveSettings(values);
+          onSave={(values, saved) => {
+            applySettings(values, saved);
             setSettingsOpen(false);
           }}
+          onClear={() => setVaultSaved(false)}
         />
       ) : null}
     </div>
@@ -972,23 +965,27 @@ function SettingsModal({
   initialBase,
   initialKey,
   initialModel,
-  initialRemember,
+  initialSaved,
   serverConfigured,
   onClose,
   onSave,
+  onClear,
 }: {
   initialBase: string;
   initialKey: string;
   initialModel: string;
-  initialRemember: boolean;
+  initialSaved: boolean;
   serverConfigured: boolean;
   onClose: () => void;
-  onSave: (values: StoredLLM & { remember: boolean }) => void;
+  onSave: (values: StoredLLM, saved: boolean) => void;
+  onClear: () => void;
 }) {
   const [base, setBase] = useState(initialBase);
   const [apiKey, setApiKey] = useState(initialKey);
   const [model, setModel] = useState(initialModel);
-  const [remember, setRemember] = useState(initialRemember);
+  const [saved, setSaved] = useState(initialSaved);
+  const [saveToVault, setSaveToVault] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -1007,9 +1004,42 @@ function SettingsModal({
     return true;
   }
 
-  function handleSave() {
+  async function handleSave() {
     if (!validate()) return;
-    onSave({ base_url: base, api_key: apiKey, model, remember });
+    setSaving(true);
+    setError("");
+    const values: StoredLLM = {
+      base_url: base.trim(),
+      api_key: apiKey.trim(),
+      model: model.trim(),
+    };
+    try {
+      if (saveToVault) {
+        await saveCredentials(values);
+      } else {
+        await clearCredentials();
+      }
+      onSave(values, saveToVault);
+    } catch (caught) {
+      setError(`保存到本机失败：${(caught as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleClear() {
+    try {
+      await clearCredentials();
+      setSaved(false);
+      setSaveToVault(false);
+      onClear();
+      setTestResult({
+        ok: true,
+        message: "已清除本机保存；当前会话仍可用，刷新后需重新输入。",
+      });
+    } catch (caught) {
+      setError(`清除失败：${(caught as Error).message}`);
+    }
   }
 
   async function handleTest() {
@@ -1078,7 +1108,7 @@ function SettingsModal({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            handleSave();
+            void handleSave();
           }}
           className="space-y-3 px-5 py-4"
         >
@@ -1147,22 +1177,35 @@ function SettingsModal({
           <label className="flex items-start gap-2 rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
             <input
               type="checkbox"
-              checked={remember}
-              onChange={(event) => setRemember(event.target.checked)}
+              checked={saveToVault}
+              onChange={(event) => setSaveToVault(event.target.checked)}
               className="mt-0.5 h-3.5 w-3.5 accent-[#0e5c5c]"
             />
             <span className="text-[11px] leading-4 text-slate-600">
-              记住到本机浏览器（localStorage）
+              保存到本机安全存储（加密）
               <span className="block text-[10px] text-slate-400">
-                仅在你信任的设备上勾选；公共电脑请勿保存。
+                用浏览器生成的不可导出密钥加密；清除站点数据会丢失。公共电脑请勿保存。
               </span>
             </span>
           </label>
 
+          {saved ? (
+            <div className="flex items-center justify-between rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-[10px] text-emerald-700">
+              <span>已加密保存在本机</span>
+              <button
+                type="button"
+                onClick={() => void handleClear()}
+                className="rounded border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-50"
+              >
+                清除
+              </button>
+            </div>
+          ) : null}
+
           <p className="text-[10px] leading-4 text-slate-400">
             {serverConfigured
               ? "服务器已配置默认 Key；这里的 Key 会覆盖它。"
-              : "服务器没有默认 Key，必须在这里填写才能运行。"}
+              : "不需要配置后端的 .env：填写一次并保存到本机即可长期使用。"}
             留空时使用服务器默认配置。
           </p>
 
@@ -1202,9 +1245,10 @@ function SettingsModal({
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-[#0e5c5c] px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c]"
+              disabled={saving}
+              className="rounded-lg bg-[#0e5c5c] px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c] disabled:opacity-50"
             >
-              保存
+              {saving ? "保存中…" : "保存"}
             </button>
           </div>
         </form>

@@ -55,25 +55,7 @@ FastAPI  ── SSE ──▶ 浏览器
 
 ## 快速开始
 
-### 1. 配置模型（二选一）
-
-**前端填写（推荐）**：启动后在页面右上角打开「模型设置」，填写 Base URL / API Key / Model。
-Key 只随本次请求发送，不落库、不写日志；勾选「记住」才会写入本机 localStorage。
-
-**后端默认值（可选）**：
-
-```bash
-cd backend
-cp .env.example .env
-# 编辑 .env，填入 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN
-```
-
-如果 shell 里已经有 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN`（Claude Code 的号池配置），可以跳过 `.env`。
-配置了后端默认值后，前端 Key 留空即可使用；评测脚本也需要后端默认值。
-
-把简历 Markdown 放到 `backend/data/resume.md`（默认路径，已加入 `.gitignore`）。
-
-### 2. 启动后端
+### 1. 启动后端
 
 ```bash
 cd backend
@@ -81,16 +63,12 @@ uv sync
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-或者从仓库根目录直接启动（推荐，避免 CWD 问题）：
+或从仓库根目录：`./scripts/dev.sh backend`。
 
-```bash
-./scripts/dev.sh backend
-```
-
-> `uv run uvicorn app.main:app ...` 必须在 `backend/` 目录下执行。在仓库根目录直接运行会报
+> `uv run uvicorn app.main:app ...` 必须在 `backend/` 下执行；在仓库根目录直接运行会报
 > `Failed to spawn: uvicorn`，因为根目录没有后端项目对应的 uv 环境。
 
-### 3. 启动前端
+### 2. 启动前端
 
 ```bash
 cd frontend
@@ -98,26 +76,39 @@ pnpm install
 pnpm dev
 ```
 
-或者从仓库根目录：`./scripts/dev.sh frontend`。
+或 `./scripts/dev.sh frontend`。打开 <http://localhost:3000>。
 
-打开 <http://localhost:3000>，点一个样例 JD，再点「开始生成」，约 30 秒后会停在审批卡片。
+### 3. 首次配置模型（只需一次）
 
-也可以：
+页面右上角「模型设置」：
 
-```bash
-make backend-install backend-dev   # 终端 1
-make frontend-install frontend-dev # 终端 2
-```
+- 填写 Base URL、API Key、Model，点「保存」；
+- 浏览器用 Web Crypto 生成**不可导出**的 AES-GCM 密钥，把配置加密后写入 IndexedDB；
+- 刷新、重启后自动解密，**不需要再次输入**；
+- 后端不保存任何模型配置，不依赖 `.env` 或项目文件；生产用户不需要接触服务器文件；
+- 配置只存在当前浏览器/设备；清除站点数据或换浏览器需要重新填写；
+- 公共电脑可取消「保存到本机安全存储」，仅本次会话使用。
+
+保存后选一个样例 JD →「开始生成」，约 30 秒后停在审批卡片。
+
+把简历 Markdown 放到 `backend/data/resume.md`（默认路径，已加入 `.gitignore`）。
 
 ### 4. Docker
 
 ```bash
-export ANTHROPIC_AUTH_TOKEN=...   # 可选；也可以启动后在页面里填写
-export ANTHROPIC_BASE_URL=https://api.khala.online   # 可选
 docker compose up --build
 ```
 
-`backend/data` 以 volume 挂载，简历与 SQLite 数据留在宿主机。
+打开页面后在「模型设置」里填写即可；Docker 不需要模型相关的环境变量。
+
+### 5. CLI / 评测（可选）
+
+评测脚本只在命令行读取号池变量，不读取项目文件，也不影响 Web 用户：
+
+```bash
+cd backend
+ANTHROPIC_BASE_URL=... ANTHROPIC_AUTH_TOKEN=... uv run python evals/run_eval.py
+```
 
 ## API
 
@@ -160,13 +151,13 @@ uv run python evals/run_eval.py
 
 阈值是有意宽松的脚手架基线：覆盖 ≥ 50%、high issues ≤ 3、单次 ≤ 240s。接入 CI 后应把阈值收紧。
 
-最近一次结果（2026-12-08，`deepseek-v4.1-flash`，thinking 关闭）：
+最近一次结果（2026-12-09，`deepseek-v4.1-flash`，thinking 关闭）：
 
 | case | 关键词覆盖 | 自检分 | high issues | 耗时 |
 |---|---:|---:|---:|---:|
-| agent-engineer | 83.3% | 88 | 0 | 26.1s |
-| ai-native-fullstack | 100% | 72 | 1 | 27.6s |
-| frontend-platform | 100% | 78 | 0 | 29.7s |
+| agent-engineer | 66.7% | 78 | 1 | 27.0s |
+| ai-native-fullstack | 100% | 78 | 2 | 25.7s |
+| frontend-platform | 80.0% | 78 | 0 | 27.0s |
 
 ## 测试
 
@@ -194,6 +185,7 @@ applypilot/
 ├── frontend/
 │   ├── src/app/page.tsx    # 单页工作台
 │   ├── src/app/api/backend/[...path]/route.ts  # 流式反向代理
+│   ├── src/lib/secure-store.ts  # Web Crypto + IndexedDB 加密保管
 │   └── scripts/e2e-smoke.mjs
 ├── docs/                   # 截图
 ├── DECISIONS.md
@@ -202,12 +194,16 @@ applypilot/
 
 ## 安全与隐私
 
-- **BYOK**：前端填写的 Key 只随请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会做脱敏。
-- **本地记住是可选**：仅当勾选「记住」时写入浏览器 localStorage；公共电脑不要勾选。
+- **本机加密保管**：AES-GCM 加密，密钥由浏览器生成且不可导出；密文与密钥都在 IndexedDB，明文只在内存中出现。
+- **服务端不存储**：Key 随本次请求发送，不写 runs 表、不写 LangGraph checkpoint、不写日志；错误信息会脱敏。
+- **不是零风险**：同源 XSS 仍可让浏览器代为解密；页面通过 CSP 限制外部脚本，部署必须使用 HTTPS、避免引入第三方脚本。
+- **清除入口**：模型设置里有「清除本机保存」；清除站点数据也会一并删除。
 - **Base URL 防护**：只允许 https 公网地址；私有 / 回环 / 保留地址会被拒绝。本地网关调试需显式设置 `APPLYPILOT_ALLOW_PRIVATE_LLM_HOSTS=true`。
 - **JD 抓取防护**：同样拒绝内网地址，并限制响应 2MB。
-- **部署建议**：必须使用 HTTPS；反向代理不要记录请求体；公开部署建议加访问码、限流和预算上限，或只允许访客自带 Key。
-- 简历、SQLite 数据库和 `.env` 都在 `.gitignore` 中。
+- **部署建议**：HTTPS；反向代理不要记录请求体；公开部署建议加访问码、限流和预算上限。
+- 仓库不包含模型配置；简历与 SQLite 数据库在 `.gitignore` 中。
+
+服务端行为开关（通过 shell 环境变量设置，不是模型配置，Web 用户无需接触）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -219,7 +215,8 @@ applypilot/
 
 - 只支持一份简历源；多版本简历选择是下一步。
 - 检索是关键词 + 字符 bigram，没有 embedding；对长尾同义词弱。
-- 没有鉴权与多租户；SQLite 单实例。公开部署时服务器默认 Key 会被所有访客使用。
+- 没有鉴权与多租户；SQLite 单实例。
+- 加密保管按浏览器/设备生效，不支持跨设备同步；清除站点数据会丢失配置。跨设备需要账号体系 + 服务端加密 vault。
 - 产物是「定制要点 + 求职信」Markdown，尚未导出完整 ATS 单页 PDF / DOCX。
 - JD URL 抓取有 SSRF 黑名单，但没有域名白名单；对动态渲染页面无效。
 - 号池模型的可用性和延迟会变化；`APPLYPILOT_DISABLE_THINKING=true` 显著降低延迟。
@@ -232,7 +229,7 @@ applypilot/
 - **怎么防编造**：证据先检索再写作，每条 bullet 带 evidence id，critic 独立评分。
 - **怎么评测**：golden JD、关键词覆盖、高风险问题、延迟；回归失败直接非 0 退出。
 - **怎么控成本/延迟**：关闭 thinking、限制输出长度、默认跳过自动修订、按节点拆分调用。
-- **BYOK 的边界**：Key 只在请求内使用，不落库；Base URL 做 SSRF 校验；本地记住是显式 opt-in。
+- **BYOK 的边界**：Key 加密存在浏览器，服务端只在请求内使用、不落库；Base URL 做 SSRF 校验；跨设备需要账号体系。
 - **失败模式**：JSON 截断自动重试、模型不可用、URL 抓取失败、非交互审批超时。
 
 更完整的技术取舍见 [DECISIONS.md](DECISIONS.md)。
