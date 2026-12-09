@@ -4,7 +4,8 @@
  * Uses the locally installed Google Chrome via puppeteer-core.
  */
 import puppeteer from "puppeteer-core";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CHROME =
@@ -20,6 +21,9 @@ const RESUME_URL = new URL("../../backend/data/resume.md", import.meta.url);
 const PDF_FIXTURE = fileURLToPath(
   new URL("./fixtures/sample-resume.pdf", import.meta.url),
 );
+const DOWNLOAD_DIR = "/tmp/applypilot-downloads";
+rmSync(DOWNLOAD_DIR, { recursive: true, force: true });
+mkdirSync(DOWNLOAD_DIR, { recursive: true });
 let RESUME_TEXT = "";
 try {
   RESUME_TEXT = readFileSync(RESUME_URL, "utf8");
@@ -245,13 +249,59 @@ try {
 
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("定制简历") &&
+      document.body.innerText.includes("定制要点") &&
       document.body.innerText.includes("复制"),
     { timeout: 120_000, polling: 1000 },
   );
   await new Promise((resolve) => setTimeout(resolve, 1200));
   console.log("result reached");
   await page.screenshot({ path: "/tmp/applypilot-result.png", fullPage: true });
+
+  const cdp = await page.createCDPSession();
+  await cdp.send("Page.setDownloadBehavior", {
+    behavior: "allow",
+    downloadPath: DOWNLOAD_DIR,
+  });
+
+  const waitForDownload = async (suffix) => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const files = readdirSync(DOWNLOAD_DIR).filter((file) =>
+        file.endsWith(suffix),
+      );
+      if (files.length > 0) return join(DOWNLOAD_DIR, files[0]);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error(`download ${suffix} did not appear`);
+  };
+
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((item) => item.textContent?.trim() === "下载 .md")
+      ?.click();
+  });
+  const markdownPath = await waitForDownload(".md");
+  const markdown = readFileSync(markdownPath, "utf8");
+  console.log(
+    "markdown export:",
+    markdown.includes("# 夏义豪"),
+    "| bytes:",
+    markdown.length,
+  );
+
+  rmSync(DOWNLOAD_DIR, { recursive: true, force: true });
+  mkdirSync(DOWNLOAD_DIR, { recursive: true });
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((item) => item.textContent?.trim() === "完整包 .md")
+      ?.click();
+  });
+  const packagePath = await waitForDownload(".md");
+  const packageText = readFileSync(packagePath, "utf8");
+  console.log(
+    "package export:",
+    packageText.includes("## 求职信") && packageText.includes("## Gap 分析"),
+  );
 } finally {
   await browser.close();
 }

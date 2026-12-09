@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { downloadText, printMarkdown } from "@/lib/export";
 import { extractPdfText } from "@/lib/pdf";
 import {
   clearCredentials,
@@ -94,7 +95,7 @@ const SAMPLE_LABELS: Record<string, string> = {
 };
 
 const TABS = [
-  { key: "resume", label: "定制简历" },
+  { key: "resume", label: "定制要点" },
   { key: "cover", label: "求职信" },
   { key: "gap", label: "Gap 分析" },
   { key: "critique", label: "评审报告" },
@@ -477,6 +478,48 @@ export default function Home() {
     : tab === "gap" ? artifacts?.gap_analysis
     : artifacts?.critique;
 
+  const tabLabel = TABS.find((item) => item.key === tab)?.label ?? "artifact";
+
+  function exportBase() {
+    return `applypilot-${runId ?? "draft"}`;
+  }
+
+  function downloadActive() {
+    if (!activeText) return;
+    downloadText(`${exportBase()}-${tab}.md`, activeText);
+  }
+
+  function printActive() {
+    if (!activeText) return;
+    printMarkdown(`ApplyPilot · ${tabLabel}`, activeText);
+  }
+
+  function downloadPackage() {
+    if (!artifacts) return;
+    const packageMd = [
+      "# ApplyPilot 申请包",
+      "",
+      `> 生成时间：${
+        artifacts.generated_at
+          ? new Date(artifacts.generated_at).toLocaleString("zh-CN")
+          : ""
+      }`,
+      "",
+      "## 定制简历要点",
+      artifacts.tailored_resume,
+      "",
+      "## 求职信",
+      artifacts.cover_letter,
+      "",
+      "## Gap 分析",
+      artifacts.gap_analysis,
+      "",
+      "## 评审报告",
+      artifacts.critique,
+    ].join("\n");
+    downloadText(`${exportBase()}-package.md`, packageMd);
+  }
+
   return (
     <div className="min-h-screen bg-[#f4f5f7] text-slate-900">
       <div className="mx-auto flex min-h-screen max-w-[1500px] flex-col px-4 py-5 sm:px-6 lg:px-8">
@@ -798,14 +841,40 @@ export default function Home() {
                     ))}
                   </div>
                 </div>
-                <div className="relative px-5 py-5">
-                  <button
-                    type="button"
-                    onClick={() => void copy(activeText ?? "", tab)}
-                    className="absolute right-4 top-4 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
-                  >
-                    {copied === tab ? "已复制" : "复制"}
-                  </button>
+                <div className="px-5 py-5">
+                  <div className="mb-4 flex flex-wrap items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void copy(activeText ?? "", tab)}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
+                    >
+                      {copied === tab ? "已复制" : "复制"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadActive}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
+                    >
+                      下载 .md
+                    </button>
+                    <button
+                      type="button"
+                      onClick={printActive}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
+                    >
+                      打印 / 存为 PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadPackage}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
+                    >
+                      完整包 .md
+                    </button>
+                  </div>
+                  <p className="-mt-2 mb-3 text-right text-[10px] text-slate-400">
+                    导出当前标签（定制要点 / 求职信 / 分析报告）；完整简历请合并到你的模板。PDF 通过浏览器打印保存，文本可选中。
+                  </p>
                   <Markdown>{activeText ?? ""}</Markdown>
                 </div>
               </section>

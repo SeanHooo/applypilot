@@ -149,6 +149,20 @@ SSE 事件：`run_started`、`node`、`awaiting_approval`、`done`、`error`。
 |---|---|
 | ![审批](docs/approval.png) | ![产出](docs/result.png) |
 
+## 导出
+
+产出卡片右上角提供：
+
+| 操作 | 结果 |
+|---|---|
+| 复制 | 当前标签内容 |
+| 下载 .md | 当前标签的 Markdown 文件 |
+| 打印 / 存为 PDF | 浏览器打印对话框，选择「另存为 PDF」；文本可选中，适合 ATS |
+| 完整包 .md | 定制要点 + 求职信 + Gap 分析 + 评审报告 |
+
+PDF 由浏览器在本地生成，不经过服务端，也不需要额外的字体或 Chromium 部署。
+当前导出的是**定制要点与求职信**，不是重新排版的完整简历；完整简历请合并到你的模板。
+
 ## 评测
 
 ```bash
@@ -178,7 +192,7 @@ uv run python evals/run_eval.py
 ```bash
 cd backend && uv run pytest        # 检索、stub 存储、JSON 解析、SSRF 防护
 cd frontend && pnpm build          # TypeScript + 生产构建
-cd frontend && pnpm e2e            # 需要前后端都在运行；会用 fixture PDF 测上传解析
+cd frontend && pnpm e2e            # 需要前后端都在运行；测 PDF 解析、vault 持久化与 Markdown 导出
 ```
 
 ## 目录
@@ -236,7 +250,7 @@ applypilot/
 - 没有鉴权与多租户；SQLite 单实例。
 - 加密保管按浏览器/设备生效，不支持跨设备同步；清除站点数据会丢失配置与简历。跨设备需要账号体系 + 服务端加密 vault。
 - 运行 checkpoint 可能保留被选中的证据片段（审批/修订需要），完整简历不进入 checkpoint。
-- 产物是「定制要点 + 求职信」Markdown，尚未导出完整 ATS 单页 PDF / DOCX。
+- 产物是「定制要点 + 求职信」；PDF 通过浏览器打印生成，尚未做完整简历重排与 DOCX 导出。
 - JD URL 抓取有 SSRF 黑名单，但没有域名白名单；对动态渲染页面无效。
 - 号池模型的可用性和延迟会变化；`APPLYPILOT_DISABLE_THINKING=true` 显著降低延迟。
 - 默认关闭自动修订（`APPLYPILOT_AUTO_REVISE=false`）；人工点「让 Agent 修改」时再重写。
