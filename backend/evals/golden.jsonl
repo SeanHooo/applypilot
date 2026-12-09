@@ -1,0 +1,3 @@
+{"id":"agent-engineer","jd_file":"data/jds/agent-engineer.md","expect_keywords":["TypeScript","React","Agent","SQLite","Fastify","Next.js"],"min_keyword_coverage":50,"max_high_issues":3,"max_seconds":240}
+{"id":"ai-native-fullstack","jd_file":"data/jds/ai-native-fullstack.md","expect_keywords":["TypeScript","Next.js","React","Agent","Node.js","SQLite"],"min_keyword_coverage":50,"max_high_issues":3,"max_seconds":240}
+{"id":"frontend-platform","jd_file":"data/jds/frontend-platform.md","expect_keywords":["TypeScript","React","Next.js","性能","Electron"],"min_keyword_coverage":50,"max_high_issues":3,"max_seconds":240}

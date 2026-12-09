@@ -1,0 +1,907 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+type DraftBullet = { text: string; evidence_ids: string[] };
+type Draft = {
+  headline: string;
+  summary: string;
+  bullets: DraftBullet[];
+  cover_letter: string;
+  keywords_used: string[];
+};
+type CritiqueIssue = {
+  type: string;
+  severity: string;
+  message: string;
+  fix: string;
+};
+type Critique = {
+  score: number;
+  keyword_coverage: number;
+  issues: CritiqueIssue[];
+  verdict: string;
+};
+type Approval = {
+  draft: Draft;
+  critique: Critique;
+  gap?: unknown;
+  revision_count: number;
+};
+type Artifacts = {
+  tailored_resume: string;
+  cover_letter: string;
+  gap_analysis: string;
+  critique: string;
+  analysis?: { role?: string; company?: string; keywords?: string[] };
+  revision_count: number;
+  generated_at: string;
+};
+type Usage = { input_tokens: number; output_tokens: number };
+type RunRecord = {
+  id: string;
+  created_at: string;
+  status: string;
+  model: string;
+  jd_text: string;
+  jd_url: string;
+  approval?: Approval;
+  artifacts?: Artifacts;
+  usage?: Usage;
+  error?: string;
+};
+type Sample = { name: string; text: string };
+type Meta = {
+  model: string;
+  resume_path: string;
+  resume_exists: boolean;
+  base_url: string;
+};
+
+type StepStatus = "pending" | "running" | "done" | "error";
+type Phase = "idle" | "running" | "awaiting" | "done" | "error";
+
+const PIPELINE = [
+  { key: "ingest", label: "读取 JD", hint: "文本或链接" },
+  { key: "analyze", label: "拆解岗位", hint: "要求 / 关键词" },
+  { key: "match", label: "匹配素材", hint: "证据检索" },
+  { key: "draft", label: "生成材料", hint: "简历要点 + 求职信" },
+  { key: "critique", label: "自检评分", hint: "事实 / 关键词 / 量化" },
+  { key: "revise", label: "修订", hint: "按反馈重写" },
+  { key: "approval", label: "人工审批", hint: "你来做最终决定" },
+  { key: "finalize", label: "导出", hint: "保存产物" },
+];
+
+const SAMPLE_LABELS: Record<string, string> = {
+  "agent-engineer": "AI Agent 工程师",
+  "ai-native-fullstack": "AI Native 全栈",
+  "frontend-platform": "资深前端",
+};
+
+const TABS = [
+  { key: "resume", label: "定制简历" },
+  { key: "cover", label: "求职信" },
+  { key: "gap", label: "Gap 分析" },
+  { key: "critique", label: "评审报告" },
+];
+
+function initialSteps(): Record<string, StepStatus> {
+  return Object.fromEntries(PIPELINE.map((step) => [step.key, "pending"]));
+}
+
+function timeAgo(iso: string): string {
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diff = Math.max(0, Date.now() - ts);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+function statusTone(status: string): string {
+  switch (status) {
+    case "completed":
+      return "bg-emerald-50 text-emerald-700 border-emerald-200";
+    case "awaiting_approval":
+      return "bg-amber-50 text-amber-700 border-amber-200";
+    case "failed":
+      return "bg-rose-50 text-rose-700 border-rose-200";
+    default:
+      return "bg-sky-50 text-sky-700 border-sky-200";
+  }
+}
+
+function statusLabel(status: string): string {
+  switch (status) {
+    case "completed":
+      return "已完成";
+    case "awaiting_approval":
+      return "待审批";
+    case "failed":
+      return "失败";
+    default:
+      return "运行中";
+  }
+}
+
+export default function Home() {
+  const [jd, setJd] = useState("");
+  const [jdUrl, setJdUrl] = useState("");
+  const [samples, setSamples] = useState<Sample[]>([]);
+  const [activeSample, setActiveSample] = useState<string | null>(null);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [steps, setSteps] = useState<Record<string, StepStatus>>(initialSteps);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [approval, setApproval] = useState<Approval | null>(null);
+  const [artifacts, setArtifacts] = useState<Artifacts | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [error, setError] = useState("");
+  const [notes, setNotes] = useState("");
+  const [tab, setTab] = useState("resume");
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [copied, setCopied] = useState<string | null>(null);
+  const runIdRef = useRef<string | null>(null);
+  const streamRef = useRef<AbortController | null>(null);
+
+  const busy = phase === "running";
+
+  const refreshRuns = useCallback(async () => {
+    try {
+      const response = await fetch("/api/backend/runs?limit=8", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = (await response.json()) as { runs: RunRecord[] };
+      setRuns(data.runs ?? []);
+    } catch {
+      /* history is best-effort */
+    }
+  }, []);
+
+  useEffect(() => {
+    fetch("/api/backend/meta", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data: Meta) => setMeta(data))
+      .catch(() => undefined);
+    fetch("/api/backend/samples", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data: { samples: Sample[] }) => setSamples(data.samples ?? []))
+      .catch(() => undefined);
+    const timer = window.setTimeout(() => void refreshRuns(), 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshRuns]);
+
+  const markNode = useCallback((node: string) => {
+    setSteps((previous) => {
+      const next = { ...previous, [node]: "done" as StepStatus };
+      const index = PIPELINE.findIndex((step) => step.key === node);
+      const following = PIPELINE[index + 1];
+      if (following && following.key !== "revise") {
+        next[following.key] = "running";
+      }
+      return next;
+    });
+  }, []);
+
+  const handleEvent = useCallback(
+    (event: string, data: Record<string, unknown>) => {
+      if (event === "run_started") {
+        const id = String(data.run_id ?? "");
+        runIdRef.current = id;
+        setRunId(id);
+        setPhase("running");
+        setSteps({ ...initialSteps(), ingest: "running" });
+      } else if (event === "node") {
+        const node = String(data.node ?? "");
+        if (node) markNode(node);
+        if (node === "revise") setApproval(null);
+      } else if (event === "awaiting_approval") {
+        runIdRef.current = String(data.run_id ?? runIdRef.current ?? "");
+        setRunId(runIdRef.current);
+        setApproval({
+          draft: data.draft as Draft,
+          critique: data.critique as Critique,
+          gap: data.gap,
+          revision_count: Number(data.revision_count ?? 0),
+        });
+        setPhase("awaiting");
+        setSteps((previous) => ({ ...previous, approval: "running" }));
+        refreshRuns();
+      } else if (event === "done") {
+        setArtifacts(data.artifacts as Artifacts);
+        setUsage((data.usage as Usage) ?? null);
+        setApproval(null);
+        setPhase("done");
+        setSteps((previous) => ({ ...previous, approval: "done", finalize: "done" }));
+        refreshRuns();
+      } else if (event === "error") {
+        setError(String(data.message ?? "运行失败"));
+        setPhase("error");
+        refreshRuns();
+      }
+    },
+    [markNode, refreshRuns],
+  );
+
+  const consume = useCallback(
+    async (path: string, body: unknown) => {
+      streamRef.current?.abort();
+      const controller = new AbortController();
+      streamRef.current = controller;
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || `HTTP ${response.status}`);
+      }
+      if (!response.body) throw new Error("浏览器不支持流式响应");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+          }
+          if (dataLines.length) {
+            try {
+              handleEvent(event, JSON.parse(dataLines.join("\n")));
+            } catch {
+              /* ignore malformed frame */
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    },
+    [handleEvent],
+  );
+
+  async function startRun() {
+    if (!jd.trim() && !jdUrl.trim()) {
+      setError("请粘贴 JD 文本，或填写一个 JD 链接。");
+      return;
+    }
+    setError("");
+    setApproval(null);
+    setArtifacts(null);
+    setUsage(null);
+    setNotes("");
+    setTab("resume");
+    setPhase("running");
+    setSteps({ ...initialSteps(), ingest: "running" });
+    try {
+      await consume("/api/backend/runs/stream", { jd_text: jd, jd_url: jdUrl });
+    } catch (caught) {
+      if ((caught as Error).name !== "AbortError") {
+        setError((caught as Error).message);
+        setPhase("error");
+      }
+    }
+    refreshRuns();
+  }
+
+  async function decide(decision: "approve" | "revise") {
+    const id = runIdRef.current;
+    if (!id) return;
+    setError("");
+    setPhase("running");
+    setSteps((previous) => ({
+      ...previous,
+      approval: "done",
+      finalize: decision === "approve" ? "running" : "pending",
+      revise: decision === "revise" ? "running" : previous.revise,
+    }));
+    try {
+      await consume(`/api/backend/runs/${id}/approve`, { decision, notes });
+      setNotes("");
+    } catch (caught) {
+      if ((caught as Error).name !== "AbortError") {
+        setError((caught as Error).message);
+        setPhase("error");
+      }
+    }
+    refreshRuns();
+  }
+
+  async function openRun(id: string) {
+    streamRef.current?.abort();
+    try {
+      const response = await fetch(`/api/backend/runs/${id}`, { cache: "no-store" });
+      if (!response.ok) return;
+      const run = (await response.json()) as RunRecord;
+      runIdRef.current = run.id;
+      setRunId(run.id);
+      setJd(run.jd_text ?? "");
+      setJdUrl(run.jd_url ?? "");
+      setActiveSample(null);
+      setApproval(run.approval ?? null);
+      setArtifacts(run.artifacts ?? null);
+      setUsage(run.usage ?? null);
+      setError(run.error ?? "");
+      if (run.status === "awaiting_approval") {
+        setPhase("awaiting");
+        setSteps({ ...initialSteps(), approval: "running" });
+      } else if (run.status === "completed") {
+        setPhase("done");
+        setSteps(Object.fromEntries(PIPELINE.map((step) => [step.key, "done"])));
+      } else if (run.status === "failed") {
+        setPhase("error");
+      } else {
+        setPhase("idle");
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function copy(text: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 1600);
+    } catch {
+      /* clipboard can be unavailable */
+    }
+  }
+
+  function chooseSample(sample: Sample) {
+    setJd(sample.text);
+    setActiveSample(sample.name);
+    setJdUrl("");
+    setError("");
+  }
+
+  const activeText = tab === "resume" ? artifacts?.tailored_resume
+    : tab === "cover" ? artifacts?.cover_letter
+    : tab === "gap" ? artifacts?.gap_analysis
+    : artifacts?.critique;
+
+  return (
+    <div className="min-h-screen bg-[#f4f5f7] text-slate-900">
+      <div className="mx-auto flex min-h-screen max-w-[1500px] flex-col px-4 py-5 sm:px-6 lg:px-8">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5">
+          <div className="flex items-center gap-3">
+            <div className="grid h-10 w-10 place-items-center rounded-xl bg-[#0e5c5c] text-white shadow-sm">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M21 3 3 10.5l6.2 2.3L21 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                <path d="m9.2 12.8 9.3-7.9-5.4 11.6-1 4.5-2.9-8.2Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              </svg>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl font-semibold tracking-tight">ApplyPilot</h1>
+                <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                  human-in-the-loop
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                把一份 JD 变成有证据支撑的简历要点与求职信
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-mono text-slate-600">
+              {meta?.model ?? "loading model"}
+            </span>
+            <span
+              className={`rounded-full border px-2.5 py-1 font-medium ${
+                !meta
+                  ? "border-slate-200 bg-white text-slate-500"
+                  : meta.resume_exists
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-rose-200 bg-rose-50 text-rose-700"
+              }`}
+            >
+              {!meta ? "连接中…" : meta.resume_exists ? "简历库已连接" : "简历库缺失"}
+            </span>
+          </div>
+        </header>
+
+        <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[370px_minmax(0,1fr)]">
+          <aside className="flex flex-col gap-4">
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">目标 JD</h2>
+                <span className="text-[11px] text-slate-400">Step 1</span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {samples.map((sample) => (
+                  <button
+                    key={sample.name}
+                    type="button"
+                    onClick={() => chooseSample(sample)}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] transition ${
+                      activeSample === sample.name
+                        ? "border-[#0e5c5c] bg-[#0e5c5c] text-white"
+                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                    }`}
+                  >
+                    {SAMPLE_LABELS[sample.name] ?? sample.name}
+                  </button>
+                ))}
+              </div>
+              <label className="mt-3 block text-[11px] font-medium text-slate-500" htmlFor="jd">
+                JD 文本
+              </label>
+              <textarea
+                id="jd"
+                value={jd}
+                onChange={(event) => {
+                  setJd(event.target.value);
+                  setActiveSample(null);
+                }}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    void startRun();
+                  }
+                }}
+                placeholder="粘贴岗位描述，或点上方样例快速体验…"
+                className="mt-1.5 h-56 w-full resize-y rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-[13px] leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+              />
+              <label className="mt-2 block text-[11px] font-medium text-slate-500" htmlFor="jd-url">
+                JD 链接（可选，无文本时抓取）
+              </label>
+              <input
+                id="jd-url"
+                value={jdUrl}
+                onChange={(event) => setJdUrl(event.target.value)}
+                placeholder="https://..."
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:ring-2 focus:ring-[#0e5c5c]/10"
+              />
+              {error ? (
+                <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] leading-5 text-rose-700">
+                  {error}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void startRun()}
+                disabled={busy}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#0e5c5c] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#0b4c4c] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? (
+                  <>
+                    <Spinner />
+                    Agent 运行中…
+                  </>
+                ) : (
+                  <>
+                    开始生成
+                    <span className="text-white/60">⌘↵</span>
+                  </>
+                )}
+              </button>
+              <p className="mt-2 text-center text-[10px] text-slate-400">
+                简历来源：{meta?.resume_path ?? "data/resume.md"}
+              </p>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">运行轨迹</h2>
+                <PhaseBadge phase={phase} />
+              </div>
+              <ol className="mt-3 space-y-0">
+                {PIPELINE.filter((step) => step.key !== "revise" || steps.revise !== "pending").map(
+                  (step) => {
+                    const status = steps[step.key] ?? "pending";
+                    return (
+                      <li key={step.key} className="relative flex gap-3 pb-3 last:pb-0">
+                        <span className="relative flex w-4 justify-center">
+                          {step.key !== "finalize" ? (
+                            <span className="absolute top-4 h-full w-px bg-slate-200" />
+                          ) : null}
+                          <StepDot status={status} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`text-[12px] font-medium ${
+                                status === "pending" ? "text-slate-400" : "text-slate-800"
+                              }`}
+                            >
+                              {step.label}
+                            </span>
+                            <span className="text-[10px] text-slate-400">{step.hint}</span>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  },
+                )}
+              </ol>
+              {usage ? (
+                <div className="mt-3 flex gap-1.5 border-t border-slate-100 pt-3 text-[10px] text-slate-500">
+                  <span className="rounded bg-slate-50 px-1.5 py-0.5">
+                    in {usage.input_tokens.toLocaleString()}
+                  </span>
+                  <span className="rounded bg-slate-50 px-1.5 py-0.5">
+                    out {usage.output_tokens.toLocaleString()}
+                  </span>
+                  <span className="rounded bg-slate-50 px-1.5 py-0.5">
+                    {artifacts?.revision_count ?? 0} 次修订
+                  </span>
+                </div>
+              ) : null}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">最近运行</h2>
+                <button
+                  type="button"
+                  onClick={() => void refreshRuns()}
+                  className="text-[11px] text-slate-400 transition hover:text-slate-700"
+                >
+                  刷新
+                </button>
+              </div>
+              <div className="mt-2 divide-y divide-slate-100">
+                {runs.length === 0 ? (
+                  <p className="py-3 text-[11px] text-slate-400">还没有运行记录。</p>
+                ) : (
+                  runs.map((run) => (
+                    <button
+                      key={run.id}
+                      type="button"
+                      onClick={() => void openRun(run.id)}
+                      className={`flex w-full items-center justify-between gap-2 py-2 text-left transition hover:opacity-70 ${
+                        run.id === runId ? "opacity-100" : ""
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-[12px] font-medium text-slate-700">
+                          {run.artifacts?.analysis?.role || deriveTitle(run.jd_text)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-400">
+                          {timeAgo(run.created_at)} · {run.id}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${statusTone(
+                          run.status,
+                        )}`}
+                      >
+                        {statusLabel(run.status)}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </section>
+          </aside>
+
+          <section className="flex min-w-0 flex-col gap-4">
+            {phase === "awaiting" && approval ? (
+              <ApprovalCard
+                approval={approval}
+                notes={notes}
+                onNotes={setNotes}
+                onApprove={() => void decide("approve")}
+                onRevise={() => void decide("revise")}
+                busy={busy}
+              />
+            ) : null}
+
+            {artifacts ? (
+              <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">产出</h2>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      {artifacts.generated_at
+                        ? new Date(artifacts.generated_at).toLocaleString("zh-CN")
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {TABS.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setTab(item.key)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                          tab === item.key
+                            ? "bg-slate-900 text-white"
+                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="relative px-5 py-5">
+                  <button
+                    type="button"
+                    onClick={() => void copy(activeText ?? "", tab)}
+                    className="absolute right-4 top-4 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-800"
+                  >
+                    {copied === tab ? "已复制" : "复制"}
+                  </button>
+                  <Markdown>{activeText ?? ""}</Markdown>
+                </div>
+              </section>
+            ) : phase === "awaiting" ? null : (
+              <EmptyState phase={phase} />
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function deriveTitle(jd: string): string {
+  const first = jd.split("\n").find((line) => line.trim().length > 0) ?? "未命名 JD";
+  return first.replace(/^#+\s*/, "").slice(0, 40);
+}
+
+function StepDot({ status }: { status: StepStatus }) {
+  if (status === "done") {
+    return (
+      <span className="relative z-10 mt-1 grid h-4 w-4 place-items-center rounded-full bg-[#0e5c5c] text-white">
+        <svg width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M2.5 6.2 5 8.5l4.5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </span>
+    );
+  }
+  if (status === "running") {
+    return (
+      <span className="relative z-10 mt-1 grid h-4 w-4 place-items-center rounded-full border-2 border-[#0e5c5c] bg-white">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#0e5c5c]" />
+      </span>
+    );
+  }
+  if (status === "error") {
+    return <span className="relative z-10 mt-1 h-4 w-4 rounded-full border-2 border-rose-400 bg-rose-50" />;
+  }
+  return <span className="relative z-10 mt-1 h-4 w-4 rounded-full border border-slate-300 bg-white" />;
+}
+
+function PhaseBadge({ phase }: { phase: Phase }) {
+  const map: Record<Phase, { label: string; className: string }> = {
+    idle: { label: "待开始", className: "bg-slate-50 text-slate-500 border-slate-200" },
+    running: { label: "运行中", className: "bg-sky-50 text-sky-700 border-sky-200" },
+    awaiting: { label: "待审批", className: "bg-amber-50 text-amber-700 border-amber-200" },
+    done: { label: "已完成", className: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+    error: { label: "失败", className: "bg-rose-50 text-rose-700 border-rose-200" },
+  };
+  const item = map[phase];
+  return (
+    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${item.className}`}>
+      {item.label}
+    </span>
+  );
+}
+
+function Spinner() {
+  return (
+    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function SeverityPill({ severity }: { severity: string }) {
+  const tone =
+    severity === "high"
+      ? "bg-rose-50 text-rose-700 border-rose-200"
+      : severity === "low"
+        ? "bg-slate-50 text-slate-500 border-slate-200"
+        : "bg-amber-50 text-amber-700 border-amber-200";
+  return (
+    <span className={`rounded border px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide ${tone}`}>
+      {severity}
+    </span>
+  );
+}
+
+function ApprovalCard({
+  approval,
+  notes,
+  onNotes,
+  onApprove,
+  onRevise,
+  busy,
+}: {
+  approval: Approval;
+  notes: string;
+  onNotes: (value: string) => void;
+  onApprove: () => void;
+  onRevise: () => void;
+  busy: boolean;
+}) {
+  const { critique, draft } = approval;
+  const issues = critique.issues.slice(0, 3);
+  return (
+    <section className="overflow-hidden rounded-xl border border-amber-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className="grid h-6 w-6 place-items-center rounded-full bg-amber-400/20 text-amber-700">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 8v5m0 3h.01M10.3 3.9 2.5 17.4A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.6L13.7 3.9a1.95 1.95 0 0 0-3.4 0Z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <h2 className="text-sm font-semibold text-amber-900">等待你的审批</h2>
+          <span className="text-[11px] text-amber-700/70">
+            自检 {critique.score}/100 · 关键词覆盖 {critique.keyword_coverage}%
+          </span>
+        </div>
+        <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-[10px] text-amber-700">
+          {approval.revision_count} 次修订
+        </span>
+      </div>
+      <div className="grid gap-4 p-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">草稿预览</h3>
+          <p className="mt-2 text-[13px] font-medium text-slate-900">{draft.headline || "（无标题）"}</p>
+          <p className="mt-1 text-[12px] leading-5 text-slate-600">{draft.summary}</p>
+          <ul className="mt-2 space-y-1.5">
+            {draft.bullets.slice(0, 3).map((bullet, index) => (
+              <li key={index} className="flex gap-2 text-[12px] leading-5 text-slate-700">
+                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0e5c5c]" />
+                <span>{bullet.text}</span>
+              </li>
+            ))}
+          </ul>
+          {draft.bullets.length > 3 ? (
+            <p className="mt-2 text-[11px] text-slate-400">还有 {draft.bullets.length - 3} 条，通过后可查看完整版。</p>
+          ) : null}
+        </div>
+        <div>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">自检问题</h3>
+          <div className="mt-2 space-y-2">
+            {issues.length === 0 ? (
+              <p className="text-[12px] text-slate-500">没有发现明显问题，可以直接通过。</p>
+            ) : (
+              issues.map((issue, index) => (
+                <div key={index} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <SeverityPill severity={issue.severity} />
+                    <span className="text-[10px] text-slate-400">{issue.type}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-4 text-slate-700">{issue.message}</p>
+                  <p className="mt-1 text-[10px] leading-4 text-slate-500">修复：{issue.fix}</p>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="border-t border-slate-100 p-4">
+        <label htmlFor="notes" className="text-[11px] font-medium text-slate-500">
+          修改意见（可选，让 Agent 按你的要求重写）
+        </label>
+        <textarea
+          id="notes"
+          value={notes}
+          onChange={(event) => onNotes(event.target.value)}
+          placeholder="例如：更突出 Agent 编排与评测经验，删掉与岗位无关的广告接入…"
+          className="mt-1.5 h-16 w-full resize-y rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-[12px] leading-5 outline-none transition placeholder:text-slate-400 focus:border-[#0e5c5c] focus:bg-white focus:ring-2 focus:ring-[#0e5c5c]/10"
+        />
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={onRevise}
+            disabled={busy}
+            className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-[12px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+          >
+            让 Agent 修改
+          </button>
+          <button
+            type="button"
+            onClick={onApprove}
+            disabled={busy}
+            className="rounded-lg bg-[#0e5c5c] px-3.5 py-2 text-[12px] font-medium text-white shadow-sm transition hover:bg-[#0b4c4c] disabled:opacity-50"
+          >
+            通过并导出
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function EmptyState({ phase }: { phase: Phase }) {
+  return (
+    <section className="flex min-h-[520px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/60 px-6 py-12 text-center">
+      <div className="grid h-14 w-14 place-items-center rounded-2xl border border-slate-200 bg-white text-[#0e5c5c] shadow-sm">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9L20 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M14 4v6h6M8 14h8M8 17h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </div>
+      <h2 className="mt-4 text-base font-semibold tracking-tight">
+        {phase === "running" ? "Agent 正在工作…" : "从一份 JD 开始"}
+      </h2>
+      <p className="mt-1.5 max-w-sm text-[12px] leading-5 text-slate-500">
+        左侧粘贴 JD，Agent 会检索你的简历素材、分析差距、生成定制要点，并在导出前把草稿交给你审批。
+      </p>
+      <div className="mt-6 grid w-full max-w-md gap-2 sm:grid-cols-3">
+        {[
+          ["检索", "只引用简历里的事实"],
+          ["自检", "评分并指出无依据表述"],
+          ["审批", "你决定最终版本"],
+        ].map(([title, body]) => (
+          <div key={title} className="rounded-lg border border-slate-200 bg-white p-3 text-left">
+            <p className="text-[11px] font-semibold text-slate-800">{title}</p>
+            <p className="mt-1 text-[10px] leading-4 text-slate-500">{body}</p>
+          </div>
+        ))}
+      </div>
+      {phase === "running" ? (
+        <div className="mt-6 flex items-center gap-2 text-[11px] text-sky-600">
+          <Spinner />
+          正在调用模型并流式返回中间状态
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function Markdown({ children }: { children: string }) {
+  return (
+    <div className="max-w-3xl text-[13px] leading-6 text-slate-700">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          h1: ({ children }) => (
+            <h1 className="mb-2 text-xl font-semibold tracking-tight text-slate-900">{children}</h1>
+          ),
+          h2: ({ children }) => (
+            <h2 className="mb-2 mt-5 border-b border-slate-100 pb-1.5 text-[13px] font-semibold uppercase tracking-wide text-[#0e5c5c] first:mt-0">
+              {children}
+            </h2>
+          ),
+          h3: ({ children }) => (
+            <h3 className="mb-1 mt-4 text-[13px] font-semibold text-slate-900">{children}</h3>
+          ),
+          p: ({ children }) => <p className="my-2">{children}</p>,
+          ul: ({ children }) => <ul className="my-2 space-y-1.5 pl-0">{children}</ul>,
+          li: ({ children }) => (
+            <li className="relative pl-4 before:absolute before:left-0 before:top-2.5 before:h-1 before:w-1 before:rounded-full before:bg-[#0e5c5c]">
+              {children}
+            </li>
+          ),
+          strong: ({ children }) => <strong className="font-semibold text-slate-900">{children}</strong>,
+          em: ({ children }) => <em className="text-[11px] not-italic text-slate-400">{children}</em>,
+          code: ({ children }) => (
+            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-700">
+              {children}
+            </code>
+          ),
+          a: ({ href, children }) => (
+            <a href={href} className="text-[#0e5c5c] underline underline-offset-2" target="_blank" rel="noreferrer">
+              {children}
+            </a>
+          ),
+          hr: () => <hr className="my-4 border-slate-100" />,
+        }}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
+}

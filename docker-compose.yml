@@ -1,0 +1,31 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.khala.online}
+      ANTHROPIC_AUTH_TOKEN: ${ANTHROPIC_AUTH_TOKEN:?set ANTHROPIC_AUTH_TOKEN}
+      APPLYPILOT_MODEL: ${APPLYPILOT_MODEL:-deepseek-v4.1-flash}
+      APPLYPILOT_AUTO_REVISE: ${APPLYPILOT_AUTO_REVISE:-false}
+      APPLYPILOT_DISABLE_THINKING: ${APPLYPILOT_DISABLE_THINKING:-true}
+      APPLYPILOT_RESUME_PATH: /app/data/resume.md
+      APPLYPILOT_DB_PATH: /app/data/applypilot.db
+      APPLYPILOT_CHECKPOINT_PATH: /app/data/checkpoints.db
+    volumes:
+      - ./backend/data:/app/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
