@@ -156,3 +156,112 @@ export function downloadText(
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+
+const RESUME_CSS = `
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    width: 210mm;
+    min-height: 297mm;
+    padding: 14mm 15mm;
+    color: #1f2328;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    font-size: calc(10pt * var(--fit, 1));
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  h1 {
+    margin: 0 0 calc(2pt * var(--fit, 1));
+    font-size: calc(19pt * var(--fit, 1));
+    line-height: 1.2;
+    letter-spacing: .4px;
+  }
+  h2 {
+    margin: calc(8pt * var(--fit, 1)) 0 calc(3pt * var(--fit, 1));
+    padding-bottom: 2px;
+    border-bottom: 1px solid #e5e7eb;
+    color: #0e5c5c;
+    font-size: calc(10.5pt * var(--fit, 1));
+    break-after: avoid;
+  }
+  h3 {
+    margin: calc(5pt * var(--fit, 1)) 0 calc(2pt * var(--fit, 1));
+    font-size: calc(10pt * var(--fit, 1));
+    break-after: avoid;
+  }
+  p { margin: calc(3pt * var(--fit, 1)) 0; }
+  ul { margin: calc(2pt * var(--fit, 1)) 0; padding-left: 1.1em; }
+  li { margin: calc(1.5pt * var(--fit, 1)) 0; break-inside: avoid; }
+  strong { color: #111827; }
+  em { color: #9ca3af; font-size: calc(8pt * var(--fit, 1)); font-style: normal; }
+  code {
+    padding: 0 2px;
+    border-radius: 2px;
+    background: #f3f4f6;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: calc(8.5pt * var(--fit, 1));
+  }
+  a { color: inherit; text-decoration: none; }
+`;
+
+function buildResumeDocument(title: string, markdown: string): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(title)}</title>
+<style>${RESUME_CSS}</style>
+</head>
+<body>${markdownToHtml(markdown)}</body>
+</html>`;
+}
+
+/**
+ * Print a full resume, shrinking typography until it fits one A4 page.
+ * The print dialog lets the user save the result as a text PDF.
+ */
+export function printResumeOnePage(title: string, markdown: string): void {
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.style.cssText =
+    "position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;opacity:0;pointer-events:none;";
+  document.body.appendChild(iframe);
+  const win = iframe.contentWindow;
+  if (!win) {
+    iframe.remove();
+    return;
+  }
+  const doc = win.document;
+  doc.open();
+  doc.write(buildResumeDocument(title, markdown));
+  doc.close();
+
+  const pageHeightPx = (297 * 96) / 25.4;
+  const fit = async () => {
+    try {
+      await doc.fonts?.ready;
+    } catch {
+      /* fonts API is optional */
+    }
+    let scale = 1;
+    for (let i = 0; i < 10; i += 1) {
+      doc.documentElement.style.setProperty("--fit", String(scale));
+      await new Promise((resolve) => window.setTimeout(resolve, 40));
+      if (doc.body.scrollHeight <= pageHeightPx + 1) break;
+      scale = Math.max(0.72, scale - 0.04);
+      if (scale === 0.72) break;
+    }
+    try {
+      win.focus();
+      win.print();
+    } catch {
+      /* print can be blocked by the browser; the user can retry */
+    }
+    window.setTimeout(() => iframe.remove(), 1500);
+  };
+  void fit();
+}

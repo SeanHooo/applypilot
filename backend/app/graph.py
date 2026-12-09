@@ -68,7 +68,31 @@ def _normalize_draft(value: Any) -> dict[str, Any]:
         "bullets": bullets,
         "cover_letter": str(data.get("cover_letter") or "").strip(),
         "keywords_used": [str(k) for k in (data.get("keywords_used") or []) if k],
+        "full_resume": str(data.get("full_resume") or "").strip(),
     }
+
+
+INVENTED_SECTION_MARKERS = ("技能", "技术栈", "技术能力", "语言能力", "工具")
+
+
+def _strip_invented_sections(full_resume: str, resume_text: str) -> str:
+    """Drop a skills section the model invented when the source has none."""
+    if not full_resume:
+        return full_resume
+    if any(marker in resume_text for marker in INVENTED_SECTION_MARKERS):
+        return full_resume
+    kept: list[str] = []
+    skipping = False
+    for line in full_resume.splitlines():
+        if line.startswith("## "):
+            title = line[3:].strip()
+            if any(marker in title for marker in INVENTED_SECTION_MARKERS):
+                skipping = True
+                continue
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def _normalize_critique(value: Any) -> dict[str, Any]:
@@ -187,6 +211,7 @@ def build_artifacts(state: AgentState) -> dict[str, Any]:
 
     return {
         "tailored_resume": tailored_resume,
+        "full_resume": draft["full_resume"],
         "cover_letter": draft["cover_letter"],
         "gap_analysis": gap_markdown,
         "critique": critique_markdown,
@@ -249,27 +274,36 @@ def build_graph(llm: LLM, settings: Settings, checkpointer: Any):
             "usage": add_usage(state.get("usage"), usage),
         }
 
-    async def draft(state: AgentState) -> dict[str, Any]:
+    async def draft(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        resume_text = _resume_from_config(config)
         draft_value, usage = await llm.json(
             prompts.WRITER_SYSTEM,
             prompts.draft_prompt(
                 _as_dict(state.get("analysis")),
                 _as_dict(state.get("gap")),
                 _evidence_text(state),
+                resume_text,
             ),
-            max_tokens=3500,
+            max_tokens=5000,
         )
+        draft_data = _normalize_draft(draft_value)
+        draft_data["full_resume"] = _strip_invented_sections(
+            draft_data["full_resume"], resume_text
+        )
+        if not draft_data["full_resume"]:
+            draft_data["full_resume"] = resume_text.strip()
         return {
-            "draft": _normalize_draft(draft_value),
+            "draft": draft_data,
             "usage": add_usage(state.get("usage"), usage),
         }
 
-    async def critique(state: AgentState) -> dict[str, Any]:
+    async def critique(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         value, usage = await llm.json(
             prompts.CRITIC_SYSTEM,
             prompts.critique_prompt(
                 _normalize_draft(state.get("draft")),
                 _evidence_text(state),
+                _resume_from_config(config),
             ),
             max_tokens=2000,
         )
@@ -278,7 +312,7 @@ def build_graph(llm: LLM, settings: Settings, checkpointer: Any):
             "usage": add_usage(state.get("usage"), usage),
         }
 
-    async def revise(state: AgentState) -> dict[str, Any]:
+    async def revise(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         decision = _as_dict(state.get("decision"))
         value, usage = await llm.json(
             prompts.WRITER_SYSTEM,
@@ -286,12 +320,20 @@ def build_graph(llm: LLM, settings: Settings, checkpointer: Any):
                 _normalize_draft(state.get("draft")),
                 _normalize_critique(state.get("critique")),
                 _evidence_text(state),
+                _resume_from_config(config),
                 str(decision.get("notes") or ""),
             ),
-            max_tokens=3500,
+            max_tokens=5000,
         )
+        resume_text = _resume_from_config(config)
+        draft_data = _normalize_draft(value)
+        draft_data["full_resume"] = _strip_invented_sections(
+            draft_data["full_resume"], resume_text
+        )
+        if not draft_data["full_resume"]:
+            draft_data["full_resume"] = resume_text.strip()
         return {
-            "draft": _normalize_draft(value),
+            "draft": draft_data,
             "revision_count": int(state.get("revision_count") or 0) + 1,
             "usage": add_usage(state.get("usage"), usage),
         }

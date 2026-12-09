@@ -249,7 +249,7 @@ try {
 
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("定制要点") &&
+      document.body.innerText.includes("完整简历") &&
       document.body.innerText.includes("复制"),
     { timeout: 120_000, polling: 1000 },
   );
@@ -283,8 +283,8 @@ try {
   const markdownPath = await waitForDownload(".md");
   const markdown = readFileSync(markdownPath, "utf8");
   console.log(
-    "markdown export:",
-    markdown.includes("# 夏义豪"),
+    "full resume export:",
+    markdown.includes("工作经历") && markdown.includes("教育"),
     "| bytes:",
     markdown.length,
   );
@@ -300,7 +300,9 @@ try {
   const packageText = readFileSync(packagePath, "utf8");
   console.log(
     "package export:",
-    packageText.includes("## 求职信") && packageText.includes("## Gap 分析"),
+    packageText.includes("## 完整简历") &&
+      packageText.includes("## 求职信") &&
+      packageText.includes("## Gap 分析"),
   );
 } finally {
   await browser.close();

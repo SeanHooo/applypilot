@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { downloadText, printMarkdown } from "@/lib/export";
+import { downloadText, printMarkdown, printResumeOnePage } from "@/lib/export";
 import { extractPdfText } from "@/lib/pdf";
 import {
   clearCredentials,
@@ -23,6 +23,7 @@ type Draft = {
   bullets: DraftBullet[];
   cover_letter: string;
   keywords_used: string[];
+  full_resume?: string;
 };
 type CritiqueIssue = {
   type: string;
@@ -44,6 +45,7 @@ type Approval = {
 };
 type Artifacts = {
   tailored_resume: string;
+  full_resume?: string;
   cover_letter: string;
   gap_analysis: string;
   critique: string;
@@ -95,6 +97,7 @@ const SAMPLE_LABELS: Record<string, string> = {
 };
 
 const TABS = [
+  { key: "full", label: "完整简历" },
   { key: "resume", label: "定制要点" },
   { key: "cover", label: "求职信" },
   { key: "gap", label: "Gap 分析" },
@@ -166,7 +169,7 @@ export default function Home() {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState("");
   const [notes, setNotes] = useState("");
-  const [tab, setTab] = useState("resume");
+  const [tab, setTab] = useState("full");
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [copied, setCopied] = useState<string | null>(null);
   const runIdRef = useRef<string | null>(null);
@@ -371,7 +374,7 @@ export default function Home() {
     setArtifacts(null);
     setUsage(null);
     setNotes("");
-    setTab("resume");
+    setTab("full");
     setPhase("running");
     setSteps({ ...initialSteps(), ingest: "running" });
     try {
@@ -473,7 +476,8 @@ export default function Home() {
     setError("");
   }
 
-  const activeText = tab === "resume" ? artifacts?.tailored_resume
+  const activeText = tab === "full" ? artifacts?.full_resume
+    : tab === "resume" ? artifacts?.tailored_resume
     : tab === "cover" ? artifacts?.cover_letter
     : tab === "gap" ? artifacts?.gap_analysis
     : artifacts?.critique;
@@ -491,7 +495,11 @@ export default function Home() {
 
   function printActive() {
     if (!activeText) return;
-    printMarkdown(`ApplyPilot · ${tabLabel}`, activeText);
+    if (tab === "full") {
+      printResumeOnePage("ApplyPilot · 完整简历", activeText);
+    } else {
+      printMarkdown(`ApplyPilot · ${tabLabel}`, activeText);
+    }
   }
 
   function downloadPackage() {
@@ -504,6 +512,9 @@ export default function Home() {
           ? new Date(artifacts.generated_at).toLocaleString("zh-CN")
           : ""
       }`,
+      "",
+      "## 完整简历",
+      artifacts.full_resume ?? "",
       "",
       "## 定制简历要点",
       artifacts.tailored_resume,
@@ -873,7 +884,7 @@ export default function Home() {
                     </button>
                   </div>
                   <p className="-mt-2 mb-3 text-right text-[10px] text-slate-400">
-                    导出当前标签（定制要点 / 求职信 / 分析报告）；完整简历请合并到你的模板。PDF 通过浏览器打印保存，文本可选中。
+                    导出当前标签（完整简历 / 定制要点 / 求职信 / 分析报告）；完整简历打印时自动适配一页 A4。PDF 通过浏览器打印保存，文本可选中。
                   </p>
                   <Markdown>{activeText ?? ""}</Markdown>
                 </div>
@@ -1056,6 +1067,16 @@ function ApprovalCard({
           </div>
         </div>
       </div>
+      {draft.full_resume ? (
+        <details className="mx-4 mb-3 rounded-lg border border-slate-200 bg-slate-50/60">
+          <summary className="cursor-pointer px-3 py-2 text-[11px] font-medium text-slate-600">
+            查看完整简历预览（导出时会适配一页 A4）
+          </summary>
+          <div className="max-h-80 overflow-y-auto border-t border-slate-200 bg-white px-4 py-3">
+            <Markdown>{draft.full_resume}</Markdown>
+          </div>
+        </details>
+      ) : null}
       <div className="border-t border-slate-100 p-4">
         <label htmlFor="notes" className="text-[11px] font-medium text-slate-500">
           修改意见（可选，让 Agent 按你的要求重写）
