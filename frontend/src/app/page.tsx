@@ -17,7 +17,11 @@ import {
   saveResume,
 } from "@/lib/secure-store";
 
-type DraftBullet = { text: string; evidence_ids: string[] };
+type DraftBullet = {
+  text: string;
+  evidence_ids: string[];
+  sources?: { id?: string; section?: string; text: string }[];
+};
 type Draft = {
   headline: string;
   summary: string;
@@ -910,7 +914,7 @@ export default function Home() {
                     </button>
                   </div>
                   <p className="-mt-2 mb-3 text-right text-[10px] text-slate-400">
-                    完整简历 = 原简历 + 定制要点（本地整合，不重写原经历）；打印时自动适配一页 A4。PDF 通过浏览器打印保存，文本可选中。
+                    完整简历 = 原简历 + 可定位到原条目的定制要点；其余要点保留在「定制要点」。打印时自动适配一页 A4。PDF 通过浏览器打印保存，文本可选中。
                   </p>
                   <Markdown>{activeText ?? ""}</Markdown>
                 </div>

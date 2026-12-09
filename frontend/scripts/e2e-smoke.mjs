@@ -280,13 +280,18 @@ try {
       .find((item) => item.textContent?.trim() === "下载 .md")
       ?.click();
   });
+  const latest = await (
+    await fetch("http://127.0.0.1:8000/api/runs?limit=1")
+  ).json();
+  const summary = latest?.runs?.[0]?.artifacts?.summary ?? "";
   const markdownPath = await waitForDownload(".md");
   const markdown = readFileSync(markdownPath, "utf8");
   console.log(
     "full resume export:",
     markdown.includes("工作经历") &&
       markdown.includes("教育") &&
-      markdown.includes("与岗位对齐的要点"),
+      (summary ? markdown.includes(summary.slice(0, 12)) : true) &&
+      !markdown.includes("与岗位对齐的要点"),
     "| bytes:",
     markdown.length,
   );

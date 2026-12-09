@@ -117,6 +117,24 @@ async def fetch_jd(url: str) -> str:
         return text
 
 
+def _with_sources(draft: dict[str, Any], evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    by_id = {str(item.get("id")): item for item in evidence}
+    bullets = []
+    for bullet in draft.get("bullets") or []:
+        ids = [str(item) for item in (bullet.get("evidence_ids") or [])]
+        sources = [
+            {
+                "id": evidence_id,
+                "section": str(by_id[evidence_id].get("section") or ""),
+                "text": str(by_id[evidence_id].get("text") or ""),
+            }
+            for evidence_id in ids
+            if evidence_id in by_id
+        ]
+        bullets.append({**bullet, "sources": sources})
+    return {**draft, "bullets": bullets}
+
+
 def _resume_from_config(config: Any) -> str:
     """Resume text travels in config so it never enters a checkpoint."""
     configurable = config.get("configurable", {}) if config else {}
@@ -124,7 +142,10 @@ def _resume_from_config(config: Any) -> str:
 
 
 def build_artifacts(state: AgentState) -> dict[str, Any]:
-    draft = _normalize_draft(state.get("draft"))
+    draft = _with_sources(
+        _normalize_draft(state.get("draft")),
+        state.get("evidence") or [],
+    )
     critique = _normalize_critique(state.get("critique"))
     gap = _as_dict(state.get("gap"))
     analysis = _as_dict(state.get("analysis"))
@@ -301,7 +322,10 @@ def build_graph(llm: LLM, settings: Settings, checkpointer: Any):
 
     async def approval(state: AgentState) -> dict[str, Any]:
         payload = {
-            "draft": _normalize_draft(state.get("draft")),
+            "draft": _with_sources(
+                _normalize_draft(state.get("draft")),
+                state.get("evidence") or [],
+            ),
             "critique": _normalize_critique(state.get("critique")),
             "gap": _as_dict(state.get("gap")),
             "revision_count": int(state.get("revision_count") or 0),
