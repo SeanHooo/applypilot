@@ -281,7 +281,6 @@ async def start_run(request: Request, body: StartRequest) -> StreamingResponse:
             "run_started",
             {"run_id": run_id, "model": llm.model},
         )
-        # TODO read deeper
         async for event in stream_graph(request, run_id, initial_state, llm, resume_text):
             yield event
 

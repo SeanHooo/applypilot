@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { downloadText, printMarkdown, printResumeOnePage } from "@/lib/export";
-import { extractPdfText } from "@/lib/pdf";
+import { extractPdfText, formatResumeText } from "@/lib/pdf";
 import { integrateResume } from "@/lib/resume";
 import {
   clearCredentials,
@@ -1319,19 +1319,39 @@ function ResumeModal({
             <span className="text-[10px] text-slate-400">
               {text.length.toLocaleString()} 字 · 最大 200KB
             </span>
-            <label
-              className={`cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50 ${
-                parsing ? "pointer-events-none opacity-60" : ""
-              }`}
-            >
-              {parsing ? "解析中…" : "导入 .md / .txt / .pdf"}
-              <input
-                type="file"
-                accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
-                className="hidden"
-                onChange={(event) => void handleFile(event)}
-              />
-            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const formatted = formatResumeText(text);
+                  if (!formatted) {
+                    setError("没有可整理的内容。");
+                    return;
+                  }
+                  setText(formatted);
+                  setSaved(false);
+                  setError("");
+                  setNotice("已按标题、日期和要点重新整理格式，请检查。");
+                }}
+                disabled={!text.trim() || parsing}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                重新格式化
+              </button>
+              <label
+                className={`cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-50 ${
+                  parsing ? "pointer-events-none opacity-60" : ""
+                }`}
+              >
+                {parsing ? "解析中…" : "导入 .md / .txt / .pdf"}
+                <input
+                  type="file"
+                  accept=".md,.txt,.pdf,text/markdown,text/plain,application/pdf"
+                  className="hidden"
+                  onChange={(event) => void handleFile(event)}
+                />
+              </label>
+            </div>
           </div>
 
           <label className="flex items-start gap-2 rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
